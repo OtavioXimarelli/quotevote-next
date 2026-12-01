@@ -14,7 +14,7 @@ This roadmap guides the complete implementation of a privacy-respecting account 
 - **Founder-approved policy** (D1–D9)
 - **GDPR requirements** (where applicable)
 - **Privacy Notice accuracy** (don't promise what the house cannot deliver)
-- **Essay principles** from *What the Room Remembers*
+- **Essay principles** from *What the Room Remembers* — [`What the Room Remembers Quote Vote Privacy Essay First Draft Otavio Review 110326.docx`](What%20the%20Room%20Remembers%20Quote%20Vote%20Privacy%20Essay%20First%20Draft%20Otavio%20Review%20110326.docx)
 
 The roadmap is divided into **4 stages**, each with detailed checklists and exit gates.
 
@@ -233,6 +233,7 @@ The PO approved the Stage A direction with refinements. These directives govern 
 | [01-data-inventory.md](01-data-inventory.md) | Technical deep-dive | ✅ Revised (PO review applied) |
 | [02-authorization-security-assessment.md](02-authorization-security-assessment.md) | Deliverable 2 — D2 security assessment | ✅ Complete |
 | [03-deletion-state-machine.md](03-deletion-state-machine.md) | Deliverable 3 — deletion state machine/runbook | ✅ Complete |
+| [founder-decision-requests.md](founder-decision-requests.md) | Consolidated O1–O7 decision packet for founder/legal/infra | ⏳ Six asks awaiting answers; O6 answered by the essay (cross-checked 2026-11-25) |
 | [stage-a-roadmap.md](stage-a-roadmap.md) | Stage A checklist | ✅ Complete |
 | [stage-b-roadmap.md](stage-b-roadmap.md) | Stage B checklist | ✅ Complete |
 | [stage-c-roadmap.md](stage-c-roadmap.md) | Stage C checklist | ✅ Complete |
@@ -266,7 +267,7 @@ The PO approved the Stage A direction with refinements. These directives govern 
 1. ~~Apply PO-review corrections to Deliverable 1~~ **Complete (2026-11-24)**
 2. ~~Write Deliverable 2~~ **Complete (2026-11-24)** — `02-authorization-security-assessment.md`
 3. ~~Write Deliverable 3~~ **Complete (2026-11-24)** — `03-deletion-state-machine.md` (partial-failure and moderation-timing designs included)
-4. **Founder decisions** on refined open questions: TermsAcceptance/VoteLog retention (after analysis + legal review), backup schedules (infra), UserReputation/`conductScore` decision, D7 timing anchor, Roster prerequisite
+4. **Founder decisions** on refined open questions — consolidated in [founder-decision-requests.md](founder-decision-requests.md) (O1–O7, cross-checked against the essay 2026-11-25): TermsAcceptance/VoteLog retention (after analysis + legal review), backup durations (infra; principle already approved by the essay), UserReputation/`conductScore` decision, Roster prerequisite, user-record tombstone design. ~~D7 timing anchors~~ — answered by the essay; no longer asked
 5. **Continue with Deliverables 4–6** (retention/GDPR, synthetic QA plan, privacy-notice readiness)
 6. **Compile follow-up implementation issues** for separate filing after Stage A review
 

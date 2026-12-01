@@ -252,7 +252,7 @@
 
 - [ ] All 6 deliverables completed
 - [ ] PO/stakeholder review of all deliverables
-- [ ] Founder decisions on refined open questions (3 answered by essay/founder, 3 answered by verification 2026-11-24, 5 refined — see Notes)
+- [ ] Founder decisions on refined open questions (3 answered by essay/founder, 3 answered by verification 2026-11-24, D7 timing answered by the essay cross-check 2026-11-25; 5 remain open — see Notes)
 - [ ] Legal review of GDPR analysis (Deliverable 4)
 - [ ] Approval to proceed to Stage B
 - [ ] List of targeted follow-up issues created (specific gaps)
@@ -267,7 +267,7 @@
 - [Issue #566 / PR #569: Privacy Notice](https://github.com/QuoteVote/quotevote-next/issues/566)
 - [Issue #565 / #573: Terms of Service](https://github.com/QuoteVote/quotevote-next/issues/565)
 - [Issue #508 / #169: Social-model migration](https://github.com/QuoteVote/quotevote-next/issues/508)
-- Founder's essay: *What the Room Remembers*
+- Founder's essay: *What the Room Remembers* — [`What the Room Remembers Quote Vote Privacy Essay First Draft Otavio Review 110326.docx`](What%20the%20Room%20Remembers%20Quote%20Vote%20Privacy%20Essay%20First%20Draft%20Otavio%20Review%20110326.docx) (approved policy statement; Appendix A decisions, Appendix B implementation requirements, Appendix C open decisions)
 - [GDPR full text](https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng/)
 
 ---
@@ -278,7 +278,8 @@
 - Deliverable 1: ✅ Revised — PO review corrections applied (rework checklist complete)
 - Deliverable 2: ✅ Written — `02-authorization-security-assessment.md`
 - Deliverable 3: ✅ Written — `03-deletion-state-machine.md`
-- Deliverables 4–6: ⏳ Pending
+- Founder decision packet: ✅ Issued (2026-11-24) — `founder-decision-requests.md` (O1–O7); ✅ cross-checked against the essay (2026-11-25) — O6 answered by the essay and withdrawn as an ask; **six open questions remain**
+- Deliverables 4–6: ⏳ Pending (Deliverable 4 next; blocked sections marked "pending founder/infra confirmation" until O1/O2/O7 answered)
 - Branch: `issue-576-account-deletion-audit`
 - Nothing committed (awaiting founder decisions + Deliverables 4–6)
 
@@ -297,7 +298,14 @@
 2. VoteLog retention basis — verified legacy-only (never written by current backend); recommend treating as deletable personal data unless legal says otherwise
 3. Current backup schedules and retention periods — not answerable from the repo; infra confirmation required
 4. UserReputation/`conductScore` — delete stored rows with the account **and** retire the on-the-fly calculation path, or keep? (Founder policy decision, persistent-reputation concern)
-5. D7 timing anchor — does the 2-business-day hold / 30-day retention window start at deletion **request** or at **verified completion**? (Must be defined before the state machine is finalized)
+5. ~~D7 timing anchor — does the 2-business-day hold / 30-day retention window start at deletion **request** or at **verified completion**?~~ → **Answered by the essay (cross-checked 2026-11-25):** both windows anchor at **verified account deletion** — the hold expires 11:59 p.m. PT on the second business day following verified deletion (deletion date not counted), and the 30-day window runs from verified deletion inclusive of the preliminary period; unqualified holds expire. The remaining open piece is the **retention-clock boundary between authorization and verified completion** (essay Appendix B) — an engineering definition owned by `03-deletion-state-machine.md`, not a founder question.
+
+→ **Cross-checked against the founder's essay (2026-11-25).** The five (plus the user-record tombstone choice and Roster sequencing) are consolidated with options, evidence, and recommendations in [`founder-decision-requests.md`](founder-decision-requests.md) (O1–O7). **O6 (D7 anchors) is answered by the essay and is no longer asked** — see "Questions Answered by the Essay" below. Answers to the rest unblock Deliverable 4 and finalize the state machine.
+
+**Questions Answered by the Essay (2026-11-25 cross-check):**
+1. ~~D7 timing anchors~~ → Windows A and B both anchor at **verified account deletion**; the preliminary days count inside the 30-day cap; **unqualified holds expire** (a report earns the preliminary look and nothing more). Our earlier A2/B1 + isolate-all recommendation is withdrawn as inconsistent with the approved policy.
+2. ~~Backup principle~~ → approved in three parts (active systems clean; backups isolated until documented expiration; deletions reapplied before restore re-enters normal use). Only **exact durations** remain open (Appendix C).
+3. Design constraint on "Deleted member": **no reconstructible per-member voting history** — a single shared sentinel identifier across a member's votes is forbidden.
 
 **Follow-up Issue Candidates (file after Stage A review; NOT part of #576):**
 1. Enforce `accountStatus` in GraphQL context hydration (≤15-min residual access window)

@@ -245,33 +245,28 @@ The PO asked specifically about the timing of the moderation-retention windows. 
 - **Window A — preliminary screening hold (max 2 business days):** the time moderation gets to screen incident-specific evidence **before** irreversible destruction runs.
 - **Window B — investigative retention (max 30 days):** how long qualifying evidence may be kept **after** the account is deleted.
 
-### Anchor options
+### Anchor options — ✅ SETTLED BY THE ESSAY (cross-checked 2026-11-25)
 
-| Option | Window A anchored at | Trade-off |
+The earlier draft of this document recommended A2 (link redemption) + B1 (evidence isolation) with an isolate-all failsafe. A paragraph-level cross-check against the founder's approved essay (*What the Room Remembers*, Appendix A) shows the policy is already decided, and that recommendation is **withdrawn as inconsistent with the approved decisions**:
+
+| Window | Anchor — per the essay | Detail |
 |---|---|---|
-| A1 | Deletion **request** (`requested`) | Earliest, but anchors to an unverified intent the member may cancel |
-| A2 | **Link redemption (`verified`)** — **recommended** | Anchors to demonstrated, authenticated intent (fresh auth + email possession); cannot be cancelled afterward |
-| A3 | Deletion completion | Rejected — destruction would already have run; evidence cannot be screened after deletion |
+| A (preliminary hold, max 2 business days) | **Verified account deletion** | Expires 11:59 p.m. Pacific on the **second business day following verified account deletion; the deletion date itself is not counted**. Monday–Friday, excluding observed U.S. federal holidays, `America/Los_Angeles`. **Unqualified holds expire** — a submitted report earns the preliminary look and nothing more. |
+| B (investigative retention, max 30 calendar days) | **Verified deletion** | "Maximum 30 calendar days from verified deletion, **inclusive of the preliminary period**." Earlier erasure when no legitimate purpose remains; automatic deletion of the default copy at expiration. |
 
-| Option | Window B anchored at | Trade-off |
-|---|---|---|
-| B1 | **Evidence isolation time** — **recommended** | Simplest invariant: 30 days from the moment the snapshot is taken; independent of job duration |
-| B2 | Deletion completion | Couples retention to a variable-duration job; complicates purge timers |
+### Approved design (per the essay; no founder confirmation pending)
 
-### Recommended design (📐, founder to confirm)
-
-1. **Screening trigger:** at link redemption (`verified`), the pending-report scan runs. Incident-specific reports present → job enters `hold`.
-2. **Window A runs from redemption**, Monday–Friday, excluding U.S. federal holidays, in `America/Los_Angeles` (founder decision, Nov 2 2026; DST-aware). During the hold the account is already inert (Step 3 precedes it) and **no destructive per-domain operations run** — evidence still exists to screen. Accounts **without** pending reports skip the hold entirely: no added delay.
-3. **Screening outcome:** evidence qualifies → copied to **restricted evidence storage** (incident-specific only; incident-scoped access logging; no ordinary application access) with a 30-day purge timer from isolation (B1). Evidence does not qualify → nothing retained; deletion proceeds.
-4. **Window B:** isolated evidence self-purges at day 30 with a verified purge event in the ledger. Extensions only as documented legal exceptions (D7), requiring human sign-off (🔧).
-5. **Hold expiry failsafe:** if no reviewer completes screening within 2 business days, the conservative default is to isolate **all** candidate incident-specific evidence (rather than destroy it unreviewed) and let deletion proceed; the founder should confirm this default.
+1. **Screening trigger:** the incident evidence is set aside automatically while deletion proceeds; the hold is incident-scoped and never preserves the full account. Accounts **without** pending reports skip the hold entirely: no added delay.
+2. **Screening outcome:** evidence qualifies (credible safety concern, or credible and serious suspected ToS violation; minor violations alone do not qualify) → a designated reviewer records identity, timestamp, and specific justification; the record is a preliminary finding establishing no misconduct. Evidence does not qualify or goes unreviewed → **the exceptional copy expires on schedule**; deletion proceeds.
+3. **Window B:** isolated evidence self-purges at day 30 from verified deletion (preliminary days counted inside), with a verified purge event in the ledger. Extensions only as documented lawful exceptions (D7), requiring human sign-off (🔧).
+4. **Open engineering item (essay Appendix B, "Retention-clock boundary"):** define the treatment of qualifying evidence **between deletion authorization and verified completion** — retry/failure states, audit timestamps, and the approved expiry boundaries — without letting processing failures create an indefinite hold or defeat the investigation safeguards. This document owns that definition (see Step 4 and the failure-mode table below).
 
 ### Edge cases
 
 - **Cancellation before redemption:** hold never started; nothing isolated; nothing destroyed (job `cancelled`).
 - **Reports filed after departure (D7 allows them):** accepted against the "Deleted member" tombstone. They can draw only on evidence isolated under Window B — otherwise the report is recorded with the limitation noted. This is a **documented limitation**, per the essay's no-blanket-claims principle.
 - **Late DM reports:** same rule — DMs are retained by recipients (D5), so reports against a deleted member's DMs can proceed only via isolated evidence or recipient-side cooperation; never via the deleted account's records.
-- **Business-day math edge:** redemption at 16:59 vs 17:01 Pacific on a Friday before a federal-holiday Monday — the screening window is computed in `America/Los_Angeles` with the holiday calendar; test fixtures (Deliverable 5) must include exactly this case.
+- **Business-day math edge:** verified deletion at 16:59 vs 17:01 Pacific on a Friday before a federal-holiday Monday — the screening window is computed in `America/Los_Angeles` with the holiday calendar and the deletion date itself is not counted; test fixtures (Deliverable 5) must include exactly this case.
 - **Restored backups (D7/backup interplay):** deletion must be replayed against restored backups before restored data becomes available to ordinary application use — blocked on the backup questionnaire (Deliverable 1, infra).
 
 ---
@@ -329,5 +324,5 @@ Before a job may be accepted: authenticated session (target from context only); 
 | O3 | User record: hard delete vs. minimal tombstone; "Deleted member" sentinel vs. nullable relations | Founder + Stage B schema design | Ledger rows 2, 7–10, 24 |
 | O4 | Roster: backfill prerequisite vs. retire-after-UI-weaning; legacy production data check | Founder | Ledger row 5 |
 | O5 | UserReputation/`conductScore`: delete + retire calculation vs. keep | Founder | Ledger row 17 |
-| O6 | D7 anchors: A2/B1 recommended; hold-expiry conservative default | Founder | Step 4 timing |
+| O6 | ~~D7 anchors~~ ✅ settled by essay (2026-11-25): verified-deletion anchors, unqualified holds expire; remainder = retention-clock boundary between authorization and verified completion (engineering, this doc) | — | Step 4 timing |
 | O7 | Backup schedules and deletion-replay policy | Founder/infra | Receipt copy; Deliverable 4 |

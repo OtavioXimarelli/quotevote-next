@@ -198,7 +198,7 @@ PO review feedback has been incorporated:
 
 5. **UserReputation/`conductScore`** — verified the current backend never writes it, but reads stored legacy rows or **computes the score on the fly** (displayed on profiles). Founder decision: delete stored rows with the account **and** retire the on-the-fly calculation, or keep the concept.
 
-6. **D7 timing anchor** — does the 2-business-day hold / 30-day retention window anchor to deletion **request** or **verified completion**? Design options and recommendation in `03-deletion-state-machine.md`.
+6. ~~**D7 timing anchor** — does the 2-business-day hold / 30-day retention window anchor to deletion **request** or **verified completion**?~~ **Answered by the essay (2026-11-25):** both windows anchor at **verified account deletion** (hold expires 11:59 p.m. PT on the second business day following verified deletion; 30-day cap inclusive of the preliminary period; unqualified holds expire). The prior recommendation of redemption/isolation anchors in `03-deletion-state-machine.md` has been corrected to match.
 
 ---
 
