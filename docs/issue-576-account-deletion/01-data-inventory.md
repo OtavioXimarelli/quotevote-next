@@ -1122,6 +1122,25 @@ Note on the nested Mongoose "fallback" field resolvers in `app/data/types/*.ts`:
 - ❓ Requires legal/policy decision
 - N/A Not applicable
 
+### #576 Verification Checklist — Cross-Review (added 2026-11-30, AC3)
+
+The #576 verification checklist is written for **synthetic-account testing**; per the Stage A split that execution belongs to **#821**. This inventory's role is to establish the **verified current-behavior baseline** each bullet is tested against. Cross-review of every bullet:
+
+| #576 checklist bullet | Baseline established by | Current-behavior verdict (verified) | Synthetic test |
+|---|---|---|---|
+| **Authorization** (fresh auth, server-trusted target, 30-min single-use link, invalidation, cancellation, access revocation) | `02-authorization-security-assessment.md` (→ #818); User/TermsAcceptance sections here | No deletion flow exists; auth is stateless JWT with no session store or revocation mechanism; password-reset link is the closest existing precedent | #821 |
+| **Completion** (idempotent retries, verified completion, receipt after verification only) | `03-deletion-state-machine.md` (→ #819) | Nothing to verify — no workflow, no ledger, no receipt exists | #821 |
+| **Public content** (disassociation, tombstones, chronological chat, quote survival, closed-post engagement rules) | Post/Comment/Quote/Message/MessageRoom sections here | No "Deleted member" attribution; no permalink placeholder; no read-only enforcement on any path; message tombstone exists; quotes survive as independent documents ✅ | #821 |
+| **Votes** (no new votes on closed post, withdrawal reduces totals, aggregates preserved, attribution removed) | Vote section here (corrected 2026-11-30) | **No vote write path exists at all** — casting and withdrawal are unimplemented (broken frontend contract); legacy votes publicly readable with raw voter IDs | #821 |
+| **DMs** (no unsend/hide; read-only history with "Deleted member"; subscriptions gated; late reporting possible) | Message/MessageRoom sections here | No unsend/delete/hide for DMs ✅ matches D5 default; no read-only or "Deleted member" mechanism; subscriptions ungated | #821 |
+| **Social graph** (edges and pending requests removed; counts/notifications corrected; no inheritance) | BuddyRelationship/UserBlock/Roster/User-array sections here | No cleanup path exists; denormalized `User` arrays and legacy Roster reads (4 frontend components) complicate removal | #821 |
+| **Moderation** (incident-only hold, 2-business-day Pacific cutoff, holiday/DST math, 30-day cap, late reports) | UserReport/BotReport sections here; D7 anchors settled in `founder-decision-requests.md` (essay cross-check) | `reportUser` has no resolver — the D7 core model has no write path; no hold, screening, purge, or audit infrastructure | #821 |
+| **Identifiers** (handles reserved, email reuse = new identity, inert old links) | User section here; founder O3 | No username/email reservation; old profile URLs resolve to live profiles | #821 |
+| **Infrastructure and exceptions** (search, caches, logs, processors, indexes, backups, restoration, legal holds inventoried; behavior validated **or explicitly marked unverified**) | "Infrastructure and Derived Stores" + "Verified External Processors" sections here | Search/caches/indexes **verified absent** (closed); logs verified winston-only; SendGrid verified sole processor; **backups and provider log retention explicitly marked unverified** (founder/infra questionnaire); restore-replay blocked on the same answers | #821 (where applicable) |
+| **Rights and disclosures** (no blanket anonymization/GDPR claims; only verified outcomes public) | → #820 (retention/GDPR) and #822 (privacy notice) | Not this deliverable's scope; this inventory supplies the per-model retention-basis inputs both require | #820/#822 |
+
+**AC3 verdict:** every checklist bullet is either mapped to a verified current-behavior baseline above or explicitly routed to its owning sub-issue. No bullet claims implementation; the two unverified items (backup schedule/retention, SendGrid log retention) are explicitly marked as such, per the checklist's own "validated or explicitly marked unverified" standard.
+
 ---
 
 ## Gaps and Unknowns
