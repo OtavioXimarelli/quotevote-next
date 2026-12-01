@@ -19,26 +19,27 @@ This audit documents Quote.Vote's current account-deletion capabilities against 
 
 ---
 
-## Revision Note (2026-11-24)
+## Revision Note (2026-11-24; corrected 2026-11-30)
 
 PO review feedback has been incorporated:
 
-1. **Count corrected:** **24 of 27** Prisma models reference users (previously reported as 22). Of the 24, **17 are runtime-active** and **7 are legacy** — never written by the current backend (VoteLog, DirectMessage, Roster, UserReputation, UserReport, Tag, Collection).
+1. **Count corrected:** **24 of 27** Prisma models reference users (previously reported as 22). Of the 24, **16 are runtime-active** and **8 are legacy** — never written by the current backend (Vote, VoteLog, DirectMessage, Roster, UserReputation, UserReport, Tag, Collection). *(Vote moved to legacy 2026-11-30 — see item 7.)*
 2. **Evidence labels added:** every inventory claim is now labeled ✅ verified runtime behavior (file:line), 📋 schema-based assumption, or ⚠️ legacy.
 3. **Out-of-policy items removed:** quotation-notification and a dedicated removal-request workflow were excluded from the approved policy by design — they are no longer listed as missing features.
 4. **Retention analyses added:** TermsAcceptance, VoteLog, and UserReputation/`conductScore` (see data inventory).
 5. **Verified:** DirectMessage is dead; Roster is read-only legacy (still read by 4 frontend components); backups are not in the repo (infra questionnaire issued).
 6. **Scope:** implementation issues are filed separately after Stage A review; #576 remains documentation-only.
+7. **(2026-11-30, #817)** **Vote reclassified to legacy:** `addVote`/`deleteVote` have no resolvers and no vote write path exists anywhere — the earlier "vote withdrawal works" claim was wrong, and the frontend's voting mutations are a broken contract (see the data inventory's Vote section). Per-model owner/provenance/visibility/retention fields, verified infrastructure findings (no search/cache/Morgan; winston-only logs), and the SendGrid processor inventory were added to `01-data-inventory.md`.
 
 ---
 
 ## Current State (What Exists Today)
 
 **What works:**
-- ✅ Individual content deletion: members can delete their own posts, comments, quotes, votes, and chat messages (soft-delete flags)
+- ✅ Individual content deletion: members can delete their own posts, comments, quotes, and chat messages (soft-delete flags)
 - ✅ Tombstone text for deleted chat messages: "Message deleted by its author"
 - ✅ Authorization checks: author-only deletion for all content types
-- ✅ Vote withdrawal: reduces aggregate counts correctly
+- ❌ **(corrected 2026-11-30)** ~~Vote withdrawal: reduces aggregate counts correctly~~ **no vote write path exists at all** — `addVote`/`deleteVote` have no resolvers; the frontend's voting mutations are a broken contract
 
 **What's missing:**
 - ❌ **No account deletion workflow** — no way for a member to permanently delete their account
@@ -48,7 +49,7 @@ PO review feedback has been incorporated:
 - ❌ **No moderation evidence workflow** — no 2-business-day hold or 30-day purge for reports
 - ❌ **No username/email reservation** — old usernames could be reused by new accounts
 
-**Data model:** 24 of 27 Prisma models reference users (corrected 2026-11-24; Content, Creator, and Domain are out of scope). Verified: **17 runtime-active, 7 legacy** — never written by the current backend.
+**Data model:** 24 of 27 Prisma models reference users (corrected 2026-11-24, Vote reclassified 2026-11-30; Content, Creator, and Domain are out of scope). Verified: **16 runtime-active, 8 legacy** — never written by the current backend.
 
 ---
 

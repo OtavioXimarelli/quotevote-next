@@ -1,9 +1,12 @@
 # Stage A — Evidence-Linked Data Inventory
 
-**Issue:** [#576 Document and Validate a Verified Account Deletion Runbook](https://github.com/QuoteVote/quotevote-next/issues/576)
-**Branch:** `issue-576-account-deletion-audit`
-**Date:** 2026-11-05 (revised 2026-11-24 — PO review corrections and runtime verification applied)
+**Issue:** [#576 Document and Validate a Verified Account Deletion Runbook](https://github.com/QuoteVote/quotevote-next/issues/576) — Stage A workstream deliverable 1
+**Sub-issue:** [#817 Audit Account Data Inventory and Existing Deletion Behavior](https://github.com/QuoteVote/quotevote-next/issues/817) (Stage A split, November 2026)
+**Branch:** `issue-817-account-data-inventory` (forked from `issue-576-account-deletion-audit`)
+**Date:** 2026-11-05 (revised 2026-11-24 — PO review corrections and runtime verification; revised 2026-11-30 — #817 per-model fields, infrastructure findings, processor inventory)
 **Status:** In Progress — Stage A (no production mutation)
+
+**Per-model record fields (per #817 scope):** every model section records, where applicable: **owner** (whose data it is), **identifier/reference** (how the account is referenced), **provenance** (how records come to exist), **visibility** (who can read it, with GraphQL evidence), **dependencies**, **current code behavior**, **required policy outcome**, **retention basis**, and **unknowns**. Sections written before 2026-11-30 carry owner/provenance/visibility/retention in a compact **Deletion-inventory fields** block; behavior/policy/gaps/unknowns remain in their original labeled subsections.
 
 ---
 
@@ -15,7 +18,9 @@
 4. [Policy Mapping Matrix](#policy-mapping-matrix)
 5. [Gaps and Unknowns](#gaps-and-unknowns)
 6. [Dependencies and Cross-References](#dependencies-and-cross-references)
-7. [Next Steps](#next-steps)
+7. [Infrastructure and Derived Stores — Verified Findings](#infrastructure-and-derived-stores--verified-findings)
+8. [Verified External Processors](#verified-external-processors)
+9. [Next Steps](#next-steps)
 
 ---
 
@@ -31,14 +36,14 @@
 - 📋 **Schema-only** — derived from the Prisma schema; no runtime code path examined
 - ⚠️ **Legacy** — model exists but is **never written** by the current backend (read paths may exist)
 
-### Runtime classification of the 24 user-referencing models (verified 2026-11-24)
+### Runtime classification of the 24 user-referencing models (verified 2026-11-24; corrected 2026-11-30)
 
 | Status | Models |
 |--------|--------|
-| ✅ Runtime-active (17) | User, TermsAcceptance, Post, Comment, Quote, Vote, Reaction, Message, MessageRoom, Notification, Activity, BuddyRelationship, UserBlock, UserInvite, BotReport, Presence, Typing |
-| ⚠️ Legacy — no runtime write path (7) | VoteLog, DirectMessage, Roster, UserReputation, UserReport, Tag, Collection |
+| ✅ Runtime-active (16) | User, TermsAcceptance, Post, Comment, Quote, Reaction, Message, MessageRoom, Notification, Activity, BuddyRelationship, UserBlock, UserInvite, BotReport, Presence, Typing |
+| ⚠️ Legacy — no runtime write path (8) | Vote, VoteLog, DirectMessage, Roster, UserReputation, UserReport, Tag, Collection |
 
-Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mutation_definition.ts:127`) but has **no resolver**; only `reportBot` (`userResolver.ts:862`) and `reportPost` (`postsResolver.ts:655`) write report data. `Tag` — read-only (`tagResolver.ts:42,71`); `createTag` declared, no resolver. `Collection` — dead per the #500 audit note. Details in the per-model sections.
+Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mutation_definition.ts:127`) but has **no resolver**; only `reportBot` (`userResolver.ts:862`) and `reportPost` (`postsResolver.ts:655`) write report data. `Tag` — read-only (`tagResolver.ts:42,71`); `createTag` declared, no resolver. `Collection` — dead per the #500 audit note. `Vote` — **reclassified 2026-11-30 (corrects this document's earlier claim):** `addVote`/`deleteVote` are declared in the mutation SDL (`mutation_definition.ts:39-43`) but have no resolvers, and no code path anywhere writes votes, `upvotes`/`downvotes`, or `Post.votedBy` (REST routes are auth-only, `server.ts:79-81`). The previous "runtime-active" classification rested on a `deleteVote` mutation that does not exist — see the Vote section. Details in the per-model sections.
 
 ### Models with User References
 
@@ -72,6 +77,8 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 ### Embedded User References
 
 - **Post.votedBy**: Json field storing `{ type, userId }` objects or legacy user ID arrays
+- **Post.bookmarkedBy**: String[] array — ✅ **runtime-written** by `updatePostBookmark` (`postsResolver.ts:515-565`, server-trusted via `assertActorMatches`) and **publicly exposed** via the `Post.bookmarkedBy` field resolver (`app/data/types/Post.ts:74-76`). Verified 2026-11-30.
+- **Post.approvedBy/rejectedBy/reportedBy**: String[] arrays — moderation/report references (no verified runtime write path; treated with `bookmarkedBy` below)
 - **MessageRoom.userIds**: String[] array of participant ObjectIds
 - **Message.readBy**: String[] array of ObjectIds who have read the message
 - **Message.deliveredTo**: Composite type array with userId fields
@@ -96,6 +103,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `password` (mapped to `hash_password` for legacy compatibility)
 - `accountStatus` (AccountStatus enum: active, disabled, suspended, pending)
 - `followingIds`, `followerIds`, `blockedUserIds` (denormalized social graph)
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the account holder (identity, credentials, profile); other members appear only inside the denormalized social arrays
+- **Identifier/reference:** `users._id` (PK) — referenced directly by 23 other models and by every embedded user-ID array; `username`/`email` are unique secondary identifiers
+- **Provenance:** ✅ runtime — REST `/auth/register` (`authentication.ts:179-250`) and invite completion (`userInviteResolver.ts:513-622`); social arrays written by buddy/block resolvers
+- **Visibility:** ✅ public profile via `user`/`searchUser`/`getUserFollowInfo` (sanitized `PUBLIC_USER_SELECT` — no email; `userResolver.ts:165-180,182-211`); ✅ raw `followingIds`/`followerIds` arrays **included in the public select** (`userPrismaMapper.ts:31-43`); admin-gated lists (`users`, `getBotReportedUsers` — the latter **includes email**, `userResolver.ts:125-136,319-357`); no `password` GraphQL field anywhere; ⚠️ `getRoster` returns buddies' full user documents including email to the roster owner (see Roster section)
+- **Retention basis:** none defined — the record persists until deleted. D9 username/email reservation undecided (founder O3)
 
 **Current deletion behavior:**
 - ❌ **No deletion mechanism exists**
@@ -140,6 +154,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 
 **Actual legal/financial purpose:** candidate **contractual-obligation record** (GDPR Art. 6(1)(c) — proof of contract / compliance with a legal obligation). It is **not** a financial record. It is minimal: one row per accepted version, no behavioral data.
 
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the platform (contractual proof record *about* the member); no member-facing surface
+- **Identifier/reference:** `userId` FK (one row per accepted terms version)
+- **Provenance:** ✅ runtime — written exactly once per (user, version), atomically nested with user creation (details in "Verified runtime behavior" above); never updated
+- **Visibility:** ✅ **not exposed** — no GraphQL type, field, query, or mutation exists anywhere for TermsAcceptance; append-only internal record
+- **Retention basis:** none defined (persists indefinitely). Candidate: Art. 6(1)(c) contractual proof — founder/legal O1; disassociated form TBD
+
 **Current deletion behavior:**
 - ❌ No deletion mechanism; records persist indefinitely
 
@@ -171,20 +192,35 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - ✅ Soft-deleted posts return null in queries
 - ✅ Post deletion is author-only (authorization check present)
 
+**Verified interaction references on other members' posts (2026-11-30):**
+- ✅ `updatePostBookmark` writes the requesting member's ID into `Post.bookmarkedBy` on **any** (undeleted) post — including posts authored by others (`postsResolver.ts:515-565`; `assertActorMatches` binds the array entry to the authenticated actor)
+- ✅ Bookmarking also increments the post's derived `dayPoints` and triggers a trending recomputation (`postsResolver.ts:560-562`) — a **derived ranking** fed by per-member interaction
+- ✅ `Post.bookmarkedBy` is **publicly readable** through the GraphQL Post type (`app/data/types/Post.ts:74-76`) — a deleted member's ID remains exposed in other members' post payloads until cleaned
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the author (content); other members own their entries in `bookmarkedBy`/`reportedBy`/`votedBy`; `approvedBy`/`rejectedBy` record moderation actions
+- **Identifier/reference:** `userId` FK + five raw user-ID arrays/Json fields (see Embedded User References)
+- **Provenance:** ✅ runtime — `addPost` (authenticated; spoofed-author check `postsResolver.ts:324-328`); arrays via `updatePostBookmark` (`:515-565`), `reportPost` (`:655-726`), `approvePost`/`rejectPost` (`:433-513`)
+- **Visibility:** ✅ fully public reads, **unauthenticated** — `posts`, `post`, `topPosts`, `featuredPosts` are all in `PUBLIC_QUERIES` (`requireAuth.ts:15-40`) and return title/text plus **raw user-ID arrays verbatim** (`POST_RECORD_SELECT`, `postPrismaMapper.ts:78-104`). Deletes owner-or-admin; bookmark/report open to any authenticated member on any post; ❗ `approvePost`/`rejectPost` SDL comments say "admin only" (`mutation_definition.ts:24-28`) but only authenticated + actor-match is enforced (`postsResolver.ts:450,491`) — no `requireAdmin`; follow-up candidate
+- **Retention basis:** none defined; `deleted: true` hides from ordinary view only. Required outcome: D3 disassociation + D4 permalink placeholder
+
 **Policy requirement (D3, D4):**
 - **D3:** On account deletion, remaining public contributions stay visible as "Deleted member"
 - **D4:** Deleting original post removes source text, leaves stable deleted-post placeholder at permalink
 - **D4:** Chat becomes read-only after post deletion
+- **D3 (by analogy, proposed):** bookmark references are the member's own interaction records: strip the deleted member's IDs from all `bookmarkedBy` arrays **without decrementing `dayPoints`/trending** — mirroring the approved rule that account deletion alone does not decrement aggregate counts (votes). 🔧 proposed, not implemented
 
 **Gaps:**
 1. Account deletion does not disassociate posts from user (no "Deleted member" attribution)
 2. Deleted post does not leave a stable permalink placeholder
 3. Post deletion does not enforce read-only chat (no subscription/query gating)
 4. Aggregate vote counts not validated against policy (D3: unwithdrawn votes remain in totals)
+5. **(2026-11-30)** No cleanup step strips deleted members from `bookmarkedBy`/`approvedBy`/`rejectedBy`/`reportedBy` arrays on other members' posts; publicly exposed IDs linger indefinitely
 
 **Unknowns:**
 - Whether `votedBy` Json field is still written (legacy shape vs. new shape)
 - How to handle `approvedBy`/`rejectedBy`/`reportedBy` arrays containing deleted user IDs
+- Whether `dayPoints`/trending should follow the D3 no-decrement rule for bookmarks (proposed above) or be recomputed on deletion — founder/PO confirmation needed
 
 ---
 
@@ -199,6 +235,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `content` (text)
 - `startWordIndex`, `endWordIndex` (passage-level comment span)
 - `deleted` (Boolean, default false) — soft-delete flag
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the author
+- **Identifier/reference:** `userId` FK
+- **Provenance:** ✅ runtime — `addComment` (authenticated; `commentResolver.ts:29-107`); post-room membership side-effect via `addUserToPostRoom`
+- **Visibility:** ✅ public read via public `post`/`user` queries (`Post.comments`, `User.comments`), including raw author userId and the author's public profile; edits/deletes owner-or-admin (`commentResolver.ts:147,182`)
+- **Retention basis:** none defined; soft-delete flag only. Required outcome: D3 "Deleted member" disassociation + D4 in-place tombstone
 
 **Current deletion behavior:**
 - ✅ `deleteComment` mutation exists (soft-delete via `deleted: true`)
@@ -233,6 +276,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `startWordIndex`, `endWordIndex` (passage span)
 - `deleted` (Boolean, default false) — soft-delete flag
 
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the quote's author (independently authored artifact per D4)
+- **Identifier/reference:** `userId` (mapped field `quoter`) FK; legacy `quoted` post-author ID (never written by the current backend)
+- **Provenance:** ✅ runtime — `addQuote` (authenticated; `quoteResolver.ts:60-111`)
+- **Visibility:** ✅ public read via `Post.quotes` on public post queries; `latestQuotes` requires authentication (not in `PUBLIC_QUERIES`); deletes owner-or-admin (`quoteResolver.ts:133`)
+- **Retention basis:** none defined; soft-delete flag only. Required outcome: D4 — independent quote-responses survive source deletion
+
 **Current deletion behavior:**
 - ✅ `deleteQuote` mutation exists (soft-delete via `deleted: true`)
 - ✅ Author-only deletion (authorization check)
@@ -255,7 +305,7 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 
 ---
 
-### Vote Model
+### Vote Model — ⚠️ reclassified legacy (corrected 2026-11-30)
 
 **File:** `prisma/schema/post.prisma`
 **Collection:** `votes`
@@ -269,10 +319,18 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `content` (optional text)
 - `deleted` (Boolean, default false) — soft-delete flag (withdrawal)
 
-**Current deletion behavior:**
-- ✅ `deleteVote` mutation exists (soft-delete via `deleted: true`)
-- ✅ Vote withdrawal reduces aggregate counts (verified in code)
-- ✅ Author-only deletion (authorization check)
+**Verified runtime behavior — correction of the 2026-11-24 pass:**
+- ❗ **The current backend never writes votes.** `addVote` and `deleteVote` are declared in the mutation SDL (`mutation_definition.ts:39-43`) but have **no resolvers**; repo-wide grep finds no `prisma.vote.create/update/delete` and no Mongoose Vote writes anywhere in `app/`; REST routes are auth-only (`server.ts:79-81`). `prisma.vote` appears exclusively in **read** paths (`resolvers/utils/posts.ts:77,150,176`, `hydrateActivities.ts:61-70`, `reputation.ts:53`).
+- ❗ This section previously claimed "`deleteVote` mutation exists (soft-delete + count decrement + author check)" — **that mutation does not exist**; the earlier verification was wrong. The `upvotes`/`downvotes` counters and `Post.votedBy` likewise have no runtime write path.
+- ❗ **Broken frontend contract:** the frontend still ships `addVote`/`deleteVote` documents (`quotevote-frontend/src/graphql/mutations.ts:324-343`), so voting cannot be cast or withdrawn through the live API at all. (Distinct from #841's six dead operations, which the frontend does *not* call — these it does.)
+- All existing `votes` rows are pre-migration legacy data.
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the voter (a vote is the member's own interaction history)
+- **Identifier/reference:** `userId` FK + `Post.votedBy` denormalization (also never written)
+- **Provenance:** ⚠️ legacy only — no runtime write path (see above)
+- **Visibility:** ✅ public read of raw voter userIds via `Post.votes` on public post queries (`resolvers/utils/posts.ts:73-118,171-243`) and `User.votes`; no mutations implemented
+- **Retention basis:** none defined; legacy rows persist indefinitely. Required outcome: D3 — aggregates preserved, voter attribution removed; ⚠️ **D3's withdrawal rule ("voter may withdraw, totals decrease") has no implemented mechanism at any level** — this is a Stage B implementation prerequisite, not merely a deletion gap
 
 **Policy requirement (D3):**
 - **D3:** Previously unwithdrawn votes remain in aggregate totals after account deletion
@@ -282,14 +340,16 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 
 **Gaps:**
 1. Account deletion does not sever voter-to-account link
-2. Vote history APIs still expose user attribution
+2. Vote history reads still expose user attribution (public `Post.votes`, `User.votes`)
 3. No mechanism to preserve aggregate totals while removing user attribution
 4. VoteLog records still reference user
+5. **(2026-11-30)** No vote mutation exists at all — casting and withdrawal are unimplemented in the runtime (broken frontend contract; see verified behavior above)
 
 **Unknowns:**
 - Whether passage-level votes need special handling
 - How to handle `tags` and `content` fields after account deletion
 - GDPR implications of civic posts/votes (Article 9 special-category opinions)
+- Whether the D2 flow should offer "delete your own contributions first" for votes that cannot currently be withdrawn by the member at all
 
 ---
 
@@ -308,6 +368,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 **Why it exists:** the legacy system logged each vote action with its token cost, apparently for an audit/history view. **No current feature consumes it.**
 
 **Actual legal/financial purpose:** **weak.** The token economy is not a real currency; no current financial system writes or reads these records; no terms or policy references them as financial records. Calling VoteLog a "financial record" is not supportable today.
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the member (per-user behavioral voting history)
+- **Identifier/reference:** `userId` FK (+ `voteId`, `postId`, legacy `author`)
+- **Provenance:** ⚠️ legacy only — never written by the current backend (verified 2026-11-24)
+- **Visibility:** ✅ **not exposed** — no GraphQL type or read path exists; the Mongoose model is referenced only by CRUD test scripts
+- **Retention basis:** none defined. Recommendation: deletable personal data — delete with account (legal review, O2)
 
 **Current deletion behavior:**
 - ❌ No deletion mechanism; legacy records persist indefinitely
@@ -329,6 +396,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `userId` (FK, required) — reactor
 - `actionId`, `messageId` (FKs, optional) — reacted entity
 - `emoji` (text)
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the reactor
+- **Identifier/reference:** `userId` FK
+- **Provenance:** ✅ runtime — `addMessageReaction` (`chatResolver.ts:406-431`), `addActionReaction` (`reactionResolver.ts:74-89`); both authenticated, with room `assertCanWrite` gating for message reactions
+- **Visibility:** ✅ **public read of raw reactor userIds, unauthenticated** — `messageReactions` and `actionReactions` are both in `PUBLIC_QUERIES` (`requireAuth.ts:15-40`); deletes owner-only (`reactionResolver.ts:141`)
+- **Retention basis:** none defined; a hard-delete mutation exists per reaction but no bulk-by-user path. Required outcome: D3-adjacent — member interaction records removed/disassociated on account deletion
 
 **Current deletion behavior:**
 - ✅ `deleteActionReaction` mutation exists (hard-delete)
@@ -359,6 +433,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `title`, `text` (content)
 - `readBy`, `readByDetailed`, `deliveredTo` (read receipts)
 - `deleted` (Boolean, default false) — soft-delete flag
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the author for post-chat messages; **both participants for DMs** (shared correspondence, D5)
+- **Identifier/reference:** `userId` FK + `readBy`/`readByDetailed`/`deliveredTo` arrays (other members' read state referencing themselves) + cached `userName`
+- **Provenance:** ✅ runtime — `createMessage` (authenticated + `assertCanWrite` room gating, `messageWrites.ts:53-133`; DM rooms auto-created with block check); read state via `updateMessageReadBy` (membership, `chatResolver.ts:342-404`)
+- **Visibility:** ✅ **post-chat history is publicly readable unauthenticated, including every member's read receipts** — `messages` is a PUBLIC query and post rooms are readable by anyone (`roomAccess.ts:8-11`); DM rooms membership-gated; deletes author-only, DMs excluded (`chatResolver.ts:321-322`)
+- **Retention basis:** none defined; soft-delete tombstone for post-chat only. Required outcome: D4 tombstones / D5 read-only room with "Deleted member" attribution
 
 **Current deletion behavior:**
 - ✅ `deleteMessage` mutation exists (soft-delete via `deleted: true`)
@@ -394,6 +475,8 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - Referenced only by the Prisma schema (including the `User.directMessages` relation, `prisma/schema/user.prisma:48`) and CRUD test scripts
 - Current 1:1 chats use `MessageRoom` with `messageType: USER`
 
+**Deletion-inventory fields (2026-11-30):** Owner: N/A (dead model); identifier: `userId` FK in schema only; provenance: pre-migration legacy at most; visibility: ✅ **not exposed** — zero references in `app/` beyond the Prisma relation; retention basis: none — legacy rows unmanaged, production-existence question pending with founder/infra.
+
 **Current deletion behavior:** N/A in runtime; any legacy production rows persist unmanaged.
 
 **Policy relevance (D5):** none for the live system — the DM policy applies to `Message`/`MessageRoom`.
@@ -416,6 +499,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `isDirect` (Boolean) — legacy flag
 - `lastSeenMessages` (Json) — per-user read state
 - `unreadMessages` (Int)
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** participants jointly for DM rooms (D5 shared correspondence); derived from the post for post-chat rooms (D4)
+- **Identifier/reference:** `userIds` String[] + `lastSeenMessages` per-user read state (Json)
+- **Provenance:** ✅ runtime — created/extended by `addPost`/`addComment`/`createMessage` via `addUserToPostRoom` (`resolvers/utils/messages.ts:93-139`); no user-removal path exists
+- **Visibility:** ✅ **post-room membership IDs are public** — `post { messageRoom { users } }` on the public post query returns raw `userIds` (`resolvers/utils/posts.ts:193-241`); room lists (`messageRooms`) owner-scoped; DM rooms membership-only (`roomAccess.ts:8-19`)
+- **Retention basis:** none defined; no room deletion or user-removal mechanism. Required outcome: D4/D5 — read-only room, surviving DM history, read-state cleanup
 
 **Current deletion behavior:**
 - ❌ No deletion mechanism
@@ -449,6 +539,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `userIdBy` (FK, optional) — sender/actor
 - `label`, `status`, `notificationType`, `postId` (metadata)
 
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the recipient (`userId`); `userIdBy` references the acting member
+- **Identifier/reference:** `userId` (required) and `userIdBy` (optional) FKs
+- **Provenance:** ✅ runtime — internal `addNotification` (`notifications.ts:126-148`) fired from comment creation and other events
+- **Visibility:** ✅ owner-only reads — the `notifications` query returns the caller's own, status `new`, limit-capped (`notificationResolver.ts:37-54`); own-only subscription (`subscriptionResolver.ts:129-133`); sender identity via sanitized public user select
+- **Retention basis:** none defined; recipient-side soft removal only. Required outcome: D6 — cancel/clear relationship-derived notifications; disassociate actor references
+
 **Current deletion behavior:**
 - ✅ `removeNotification` mutation exists (soft-delete via `status: 'deleted'`)
 - ✅ Recipient-only removal (authorization check)
@@ -479,6 +576,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `postId`, `voteId`, `commentId`, `quoteId` (FKs, optional) — related entities
 - `activityType`, `content` (metadata)
 
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the acting member (derived record of public actions)
+- **Identifier/reference:** `userId` FK + optional post/vote/comment/quote IDs
+- **Provenance:** ✅ runtime — internal `logActivity` (`activities.ts:52-67`) from `addPost`/`addComment`/`addQuote`
+- **Visibility:** ✅ **public per-user feed** — `activities(user_id:)` is in `PUBLIC_QUERIES` and serves a member's action history **unauthenticated** (`activityResolver.ts:57-139`); the following-feed (no arg) requires a session
+- **Retention basis:** none defined. Required outcome: D6 — participation-derived records reviewed separately; account deletion must remove the per-user activity feed (otherwise it reconstructs a departed member's history)
+
 **Current deletion behavior:**
 - ❌ No deletion mechanism; records persist indefinitely
 
@@ -502,11 +606,19 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 
 **Verified classification: legacy with an active read path.**
 - ❗ **Zero runtime write paths** — no mutation anywhere creates, updates, or deletes rosters; writes exist only in local fixture/test scripts
-- ✅ GraphQL-exposed read: `getRoster` query (`app/data/resolvers/rosterResolver.ts:12-52`, read-only) plus `User.rosters` and `Tag.rosters` field resolvers
+- ✅ GraphQL-exposed read: `getRoster` query (`app/data/resolvers/rosterResolver.ts:12-52`, read-only). ~~`User.rosters` and `Tag.rosters` field resolvers~~ — **corrected 2026-11-30:** those field resolvers live in `app/data/types/` and are **dropped when the schema is built** (#842: `domainTypeDefs` prints the types to SDL, discarding `resolve` functions), so `user { rosters }` and `tag { rosters }` resolve `null` — broken fields, **not** public leaks
+- ❗ **Re-verified 2026-11-30 — `getRoster` returns buddies' email addresses to the roster owner:** the resolver hydrates each entry's `buddy` from a full Mongoose `User.find(...).lean()` document with no field selection (`rosterResolver.ts:27,46`). Serialized through default field resolution (the type-level resolvers are dropped, #842), so any authenticated member querying `getRoster { buddy { email } }` receives their buddies' real email addresses. Follow-up candidate (privacy exposure independent of deletion, but deletion must also not leave this path dangling)
 - ❗ **Four frontend components actively read it**: `BuddyListWithPresence`, `MessageSend`, `MessageBox`, `UserSearchResults` via `GET_ROSTER` (`quotevote-frontend/src/graphql/queries.ts:52-54`) — stale roster entries remain visible to other members until backfilled or removed
 - ✅ `BuddyRelationship`/`UserBlock` fully replaced Roster in runtime writes (`buddyResolver.ts:154-209`, `userBlockResolver.ts:42-44`); no code path writes both collections
 - ✅ One-time idempotent backfill exists: `scripts/roster-backfill.ts` (reads rosters, writes BuddyRelationship/UserBlock, never mutates rosters; `pnpm roster:audit` / `roster:backfill` / `roster:seed-fixtures`)
 - ⚠️ Frontend buddy **write** mutations still send legacy Roster-shaped arguments — a known broken contract (#582; see `app/data/utils/frontendContract.ts:30-36`)
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** both pair members (`userId`, `buddyId`)
+- **Identifier/reference:** `userId`/`buddyId` FKs + `initiatedBy`
+- **Provenance:** ⚠️ legacy — zero runtime writes (verified 2026-11-24)
+- **Visibility:** ✅ authenticated, owner-scoped via `getRoster` — but see the ❗ email finding above; `User.rosters`/`Tag.rosters` resolve `null` (#842)
+- **Retention basis:** none defined; legacy rows persist indefinitely. Founder decision O4 (backfill prerequisite vs. retire)
 
 **Policy relevance (D6):** because the UI reads rosters, deletion cleanup must remove the deleted user's roster rows (or the backfill must run first), or other members' buddy lists keep surfacing the deleted account.
 
@@ -532,6 +644,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `requesterId`, `recipientId` (FKs, required) — participants
 - `pairKey` (unique) — "<smallerId>:<largerId>"
 - `status` (BuddyStatus: pending, accepted)
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** both participants (mutual relationship)
+- **Identifier/reference:** `requesterId`/`recipientId` FKs + unique `pairKey`
+- **Provenance:** ✅ runtime — `addBuddy`/`acceptBuddy`/`declineBuddy`/`removeBuddy` (`buddyResolver.ts:143-212`), authenticated with block checks
+- **Visibility:** ✅ participant-scoped reads (`getBuddyList`, `buddyRequests` — own only); user fields sanitized (`USER_SELECT` "Never select email", `buddyResolver.ts:18-19`); no public exposure
+- **Retention basis:** none defined. Required outcome: D6 — remove all edges and pending requests on deletion
 
 **Current deletion behavior:**
 - ❌ No deletion mechanism
@@ -560,6 +679,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 **Fields:**
 - `blockerId`, `blockedUserId` (FKs, required) — participants
 
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the blocker (directional record)
+- **Identifier/reference:** `blockerId`/`blockedUserId` FKs
+- **Provenance:** ✅ runtime — `blockUser`/`unblockUser` (`userBlockResolver.ts:29-65`); blocking also deletes pending buddy requests
+- **Visibility:** ✅ authenticated, pairwise booleans only (`userBlockStatus`); block lists are never exposed to other members
+- **Retention basis:** none defined. Required outcome: D6 — remove both directions on deletion
+
 **Current deletion behavior:**
 - ❌ No deletion mechanism
 
@@ -586,6 +712,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 **Fields:**
 - `email`, `code`, `status` (invite data)
 - `invitedById` (FK, optional) — inviter
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the inviter (`invitedById`) + the platform (administrative record of the invited email address)
+- **Identifier/reference:** `invitedById` optional FK + the invited **email address** — the identifier of a not-yet-member; invite completion also creates a placeholder `User` row carrying that email (`userInviteResolver.ts:217-230`)
+- **Provenance:** ✅ runtime — `sendUserInvite` (authenticated, rate-limited, `userInviteResolver.ts:186-238`) and the admin approval flow (`:410-511`)
+- **Visibility:** ✅ admin-gated list returns invited emails (`userInviteRequests`, `userInviteResolver.ts:107-137`); `verifyInviteSignupToken` is token-gated public (returns the invited email/username to the token holder)
+- **Retention basis:** none defined. Required outcome: D2/D9-adjacent — invites are pre-account records of email addresses; retention after inviter deletion is a founder/legal question
 
 **Current deletion behavior:**
 - ❌ No deletion mechanism
@@ -616,6 +749,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `reason`, `description`, `status`, `severity`, `adminNotes` (report data)
 
 **Verified runtime behavior (2026-11-24):** ⚠️ **no runtime write path** — `reportUser(reportUserInput: ReportUserInput!)` is declared in the mutation SDL (`mutation_definition.ts:127`) but has **no resolver**; only `reportBot` (`userResolver.ts:862`, writes `botReport`) and `reportPost` (`postsResolver.ts:655`, writes a Post array field) exist. Existing `userreports` rows are legacy data. **D7 relevance:** the moderation-hold workflow's core model has no active write path today — D7 implementation will need to restore or replace it.
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the reporter; the record is *about* the reported member
+- **Identifier/reference:** `reporterId`/`reportedUserId` FKs
+- **Provenance:** ⚠️ legacy — `reportUser` declared with no resolver (verified 2026-11-24)
+- **Visibility:** ✅ admin-gated read only (`getUserReports`, `userResolver.ts:255-318`, take ≤100); no GraphQL write path
+- **Retention basis:** none defined. Required outcome: D7 — pending-report preliminary hold, incident-scoped evidence only, 30-day cap
 
 **Current deletion behavior:**
 - ❌ No deletion mechanism; records persist indefinitely
@@ -649,6 +789,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 
 **Fields:**
 - `userId`, `reporterId` (FKs, required) — participants
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the reporter; the record is *about* the reported member
+- **Identifier/reference:** `reporterId`/`userId` FKs + denormalized `User.botReports` counter and `lastBotReportDate` on the reported user (`userResolver.ts:937-945`)
+- **Provenance:** ✅ runtime — `reportBot` (`userResolver.ts:862-951`), authenticated and actor-bound
+- **Visibility:** ✅ per-report rows never exposed via GraphQL; admin aggregate read only (`getBotReportedUsers` — **includes email**, admin-gated, `userResolver.ts:319-357`)
+- **Retention basis:** none defined. Required outcome: D7-aligned retention; the member's `botReports` counters must be removed on deletion
 
 **Current deletion behavior:**
 - ❌ No deletion mechanism; records persist indefinitely
@@ -687,6 +834,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - However, the **on-the-fly calculation keeps the concept alive**: a user with no stored row still gets a computed, publicly displayed score. Removing stored rows alone does not stop reputation scoring — the calculation path itself (`User.reputation` resolver + frontend consumers) is a separate decision
 - The score is per-user profiling (behavioral history reduced to a number, publicly displayed) — squarely the persistent-reputation tracking the founder flagged
 
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the scored member (behavioral profiling)
+- **Identifier/reference:** `userId` FK + an embedded `User.reputation` copy on the Prisma User (`prisma/schema/user.prisma:38`)
+- **Provenance:** ⚠️ stored rows are legacy; the current backend computes the score on the fly and does not save it
+- **Visibility:** ✅ **public** — `User.reputation` (incl. `conductScore` and `history`) is part of `PUBLIC_USER_SELECT` (`userPrismaMapper.ts:42`) and the `user` query is public: scores are readable **unauthenticated** (`userResolver.ts:953-962`, `reputation.ts:340-361`)
+- **Retention basis:** none defined. Founder decision O5 (delete stored rows + retire the on-the-fly calculation, or keep)
+
 **Current deletion behavior:**
 - ❌ No deletion mechanism; stored legacy rows persist indefinitely
 
@@ -711,6 +865,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `creatorId` (FK, required) — creator
 - `adminIds`, `allowedUserIds` (String[] arrays) — participants
 - `privacy`, `title`, `description` (metadata)
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the creator; `adminIds`/`allowedUserIds` reference other members
+- **Identifier/reference:** `creatorId` FK + `adminIds`/`allowedUserIds` String[] arrays
+- **Provenance:** ⚠️ legacy — `createTag` declared with no resolver; read-only at runtime (verified 2026-11-24)
+- **Visibility:** ✅ fully public reads, **unauthenticated** — `tag`/`tags` are in `PUBLIC_QUERIES` and return raw member/admin/creator IDs verbatim; ⚠️ the `privacy` field is not enforced on backend reads (#837, filed)
+- **Retention basis:** none defined; legacy rows persist indefinitely. Required outcome: D6-adjacent — strip deleted members from the arrays
 
 **Current deletion behavior:**
 - ❌ No deletion mechanism
@@ -740,6 +901,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `userId` (FK, required, unique) — user
 - `status`, `statusMessage`, `lastHeartbeat`, `lastSeen` (status data)
 
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the member (ephemeral session state)
+- **Identifier/reference:** `userId` FK (unique)
+- **Provenance:** ✅ runtime — `updatePresence`/`heartbeat` (`heartbeatResolver.ts:106-235`), authenticated and session-scoped
+- **Visibility:** ✅ authenticated reads — ⚠️ **any authenticated member can read any other member's full presence row** (`getPresence` incl. `preferredStatus`/`lastSeen`, `heartbeatResolver.ts:70-102`) and subscribe to anyone's presence updates (no buddy check, `subscriptionResolver.ts:106-121`)
+- **Retention basis:** none defined; rows persist beyond sessions (no auto-cleanup; `clearPresence` is declared in the SDL with no resolver). Required outcome: remove on account deletion; verify cleanup on logout
+
 **Current deletion behavior:**
 - ❌ No deletion mechanism
 
@@ -768,6 +936,13 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 - `userId` (FK, required) — user
 - `messageRoomId` (FK, required) — chat room
 - `isTyping`, `timestamp`, `expiresAt` (status data)
+
+**Deletion-inventory fields (2026-11-30):**
+- **Owner:** the member (ephemeral state)
+- **Identifier/reference:** `userId` FK + `messageRoomId`
+- **Provenance:** ✅ runtime — `updateTyping` upserts/deletes (`typingResolver.ts:68-111`); rows also erased on message send (`chatResolver.ts:286`) and room exit
+- **Visibility:** ✅ authenticated + room-access reads (post rooms open to any authenticated member, `roomAccess.ts:8-19`); exposes the typing member's userId to room viewers
+- **Retention basis:** ephemeral by design (`expiresAt`); no account-deletion path exists. Required outcome: remove on deletion (trivial)
 
 **Current deletion behavior:**
 - ✅ Typing indicators are cleaned up on room exit (in chatResolver)
@@ -799,6 +974,8 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 **Fields:**
 - `userId` (FK, required) — owner
 - `name`, `description`, `postIds` (collection data)
+
+**Deletion-inventory fields (2026-11-30):** Owner: the member (dead model); identifier: `userId` FK; provenance: pre-migration legacy at most; visibility: ✅ **not exposed** — zero GraphQL paths (`tagResolver.ts:4-13` audit note); retention basis: none — legacy rows unmanaged, production-existence question pending with founder/infra.
 
 **Current deletion behavior:**
 - ❌ No deletion mechanism
@@ -873,6 +1050,40 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 10. ❌ **No moderation evidence hold workflow**
 11. ❌ **No username/email reservation**
 12. ❌ **No write path sets `accountStatus: 'disabled'`** — verified 2026-11-24: the field is read for enforcement (login, refresh, invite flows) but only registration/invite flows ever write it; no admin mutation exists to disable an account
+13. ❌ **No cleanup of a deleted member's IDs from interaction arrays on other members' content** — `Post.bookmarkedBy` is runtime-written and publicly exposed (`postsResolver.ts:515-565`, `Post.ts:74-76`); no bulk strip by userId exists anywhere (verified 2026-11-30)
+
+### GraphQL Visibility — Cross-Cutting Findings (verified 2026-11-30)
+
+Method: SDL/resolver/auth-gate mapping of all 24 user-referencing models against `PUBLIC_QUERIES` (`requireAuth.ts:15-40`), the per-resolver auth helpers, and the schema build path (`schema.ts:25-57`). Per-model results are recorded in each section above.
+
+**1. Raw user-ID arrays readable without authentication.** The following expose member IDs (current or, after a deletion, stale) to unauthenticated clients through public queries:
+
+- `Post.userId`, `Post.reportedBy/approvedBy/rejectedBy/votedBy/bookmarkedBy` (all public post queries; `POST_RECORD_SELECT`)
+- `Comment.userId`, `Quote.quoter` (via public `post`/`user` queries)
+- `Reaction.userId` (`messageReactions`, `actionReactions`)
+- `Message.readBy/readByDetailed` (post-room history — everyone's read receipts)
+- `MessageRoom.users` (post-room membership via `post { messageRoom { users } }`)
+- `Activity.userId` (`activities(user_id:)` public per-user feed)
+- `Tag.creatorId/adminIds/allowedUserIds` (`tag`/`tags`)
+- `User._followersId/_followingId` (included in `PUBLIC_USER_SELECT`)
+
+**2. Email-address exposure paths (verified inventory).**
+
+| Path | Gate | Evidence |
+|---|---|---|
+| `getBotReportedUsers` | admin | select includes `email` (`userResolver.ts:125-136,319-357`) |
+| `userInviteRequests` | admin | returns invited emails (`userInviteResolver.ts:107-137`) |
+| `getRoster { buddy { email } }` | ❗ any authenticated member (their own roster) | full Mongoose user docs, no select (`rosterResolver.ts:27,46`) — follow-up candidate |
+| `verifyInviteSignupToken`, `verifyUserPasswordResetToken` | public, single-use token | token holder sees the invited/reset account's email/username |
+| Public `user`/`searchUser` queries | public | ✅ sanitized — `PUBLIC_USER_SELECT` omits email (`userPrismaMapper.ts:31-43`) |
+
+Note on the nested Mongoose "fallback" field resolvers in `app/data/types/*.ts`: they are **dropped when the schema is built** (#842 — `domainTypeDefs` prints to SDL, discarding `resolve`), so chains like `post { votes { user { email } } }` resolve `null`, **not** a leak. The only live full-document path found is the `getRoster` one above.
+
+**3. Dead SDL operations (declared, no resolver → null).** Filed separately as #841: `postMessageRoom`, `getUserReputation`, `searchContent`, `searchCreator`, `recalculateReputation`, `clearPresence`. **Additionally verified 2026-11-30, not covered by #841:** `addVote`/`deleteVote` (❗ the frontend *does* call these — broken voting contract, see the Vote section), `followUser`, `disableUser`/`enableUser`, `createTag`, `reportUser`, `getUserInvites`.
+
+**4. SDL-comment vs. enforcement mismatch.** `approvePost`/`rejectPost` are documented "admin only" in the SDL (`mutation_definition.ts:24-28`) but enforce only authenticated + actor-match (`postsResolver.ts:450,491`) — any authenticated member can approve/reject posts by passing their own ID. Follow-up candidate (relates to #839's moderation-permission review).
+
+**Password:** no GraphQL field exposes it anywhere; only the REST auth handlers read it.
 
 ---
 
@@ -885,7 +1096,7 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
 | Post | ❌ No disassociation | ❌ No bulk delete | ❌ No "Deleted member" | ❌ No permalink | N/A | N/A | ❌ Evidence hold? | ❌ No verification | N/A |
 | Comment | ❌ No disassociation | ❌ No bulk delete | ❌ No "Deleted member" | ❌ No tombstone | N/A | N/A | ❌ Evidence hold? | ❌ No verification | N/A |
 | Quote | ❌ No disassociation | ❌ No bulk delete | ❌ No "Deleted member" | ❌ No source check | N/A | N/A | ❌ Evidence hold? | ❌ No verification | N/A |
-| Vote | ❌ No disassociation | ❌ No bulk delete | ❌ Attribution remains | N/A | N/A | N/A | ❌ Evidence hold? | ❌ No verification | N/A |
+| Vote | ❌ No disassociation | ❌ No mutations at all (addVote/deleteVote unresolved) | ❌ Attribution remains (public reads) | N/A | N/A | N/A | ❌ Evidence hold? | ❌ No verification | N/A |
 | VoteLog | ❓ Retention? (⚠️ legacy, never written) | N/A | N/A | N/A | N/A | N/A | ❓ Financial? (claim is weak) | ❌ No verification | N/A |
 | Reaction | ❌ No disassociation | ❌ No bulk delete | ❌ Attribution remains | N/A | N/A | N/A | N/A | ❌ No verification | N/A |
 | Message | ❌ No disassociation | ❌ No bulk delete | ❌ No "Deleted member" | ✅ Tombstone exists | ❌ No read-only | N/A | ❌ Evidence hold? | ❌ No verification | N/A |
@@ -994,9 +1205,9 @@ Legacy notes: `UserReport` — `reportUser` is declared in the mutation SDL (`mu
    - How to prevent sending messages to deleted account?
    - How to prevent notifications to/from deleted account?
 
-5. **Search and indexes:**
-   - How to handle search indexes after account deletion?
-   - How to handle cached names and profile data?
+5. **Search and indexes — ANSWERED (verified 2026-11-30, #817):**
+   - ~~How to handle search indexes after account deletion?~~ **No search index or cache store exists in the runtime** (verified absent; see "Infrastructure and Derived Stores — Verified Findings"). Nothing to purge or reindex.
+   - ~~How to handle cached names and profile data?~~ **No persistent client cache** (Apollo `InMemoryCache` only, no cache-persist/service worker). Cached names re-fetch after reload. Denormalized *database* copies (`Message.userName`, `User` arrays) persist until updated — covered in their model sections. Logs: winston-only local files; no per-user operation logging in practice; recipient emails appear in `combined.log` at debug level (see verified findings).
 
 ---
 
@@ -1026,6 +1237,59 @@ These models contain user IDs but no Prisma relations:
 - Message.readBy/readByDetailed/deliveredTo (String[]/composite)
 - User.followingIds/followerIds/blockedUserIds (String[])
 - Tag.adminIds/allowedUserIds (String[])
+- Post.bookmarkedBy/approvedBy/rejectedBy/reportedBy (String[] — see Post model section, verified 2026-11-30)
+
+---
+
+## Infrastructure and Derived Stores — Verified Findings
+
+Added 2026-11-30 (issue #817 scope: "caches/indexes/logs/backups"). Method: repo-wide grep of `quotevote-backend/` and `quotevote-frontend/` for cache, search-index, log-transport, and backup infrastructure; every finding below is **verified absent/present in code**, replacing the former open questions in "Technical Unknowns" item 5.
+
+### Search indexes — ✅ verified absent
+
+No search-index infrastructure exists in the runtime: no Elasticsearch, Meilisearch, Solr, Algolia, or Mongo text-search integration is imported or configured anywhere in `quotevote-backend/app/`. The only matches for "Redis/search/cache" are an **env stub** (`app/types/environment.ts:39-41`, `REDIS_URL/HOST/PORT` — read by nothing) and a code comment in `app/data/resolvers/solidResolvers.ts:77` ("in production, use Redis or similar" — the Solid OIDC state store is in-memory). **Policy outcome:** there is no search index to purge or reindex after account deletion; D4's "notification previews, search/indexes" concern is **not applicable to the current stack** — re-verify before Stage B if a search feature lands.
+
+### Cache stores — ✅ verified absent (server); in-memory only (client)
+
+- **Server:** no server-side cache layer exists (no Redis client, no in-memory LRU, no CDN cache configuration in-repo).
+- **Client:** Apollo Client uses an `InMemoryCache` only (`quotevote-frontend/src/lib/apollo/apollo-client.ts:354`); **no** `apollo3-cache-persist`, no service worker/workbox (repo-wide grep of `package.json` and `src/lib/apollo/`). Cached profile/DM names live only until page reload, then re-fetched from the server. Access/refresh tokens are held in `localStorage` (auth link, `apollo-client.ts:53-60`) — **credential remnants on the deleted member's own device**, covered by the D8 receipt wording rather than a server operation.
+- **Derived view-layer caches (`Message.userName`, `User` denormalized arrays):** these are *database* denormalizations, not cache stores — they persist until explicitly updated and are covered in their model sections.
+
+### Logs — ✅ verified winston-only; two concrete PII findings
+
+- **Morgan is NOT wired.** The umbrella docs (and this repo's CLAUDE.md) describe "Winston + Morgan", but `morgan` is **neither in `package.json` nor referenced anywhere in `app/`** — HTTP requests are not logged. The Morgan `stream` export (`app/data/utils/logger.ts:84-89`) is dead code.
+- **Winston writes two local files** — `error.log` and `combined.log` (`logger.ts:53-58`) — with **no rotation, retention, or shipper configured in-repo**. Log retention on the host is an ops unknown (see the infra questionnaire).
+- **No GraphQL operation logging in practice:** the structured helpers (`logGraphQLOperation`, `logGraphQLError`, `logGraphQLContext`, `logger.ts:112-178`) are **defined but never called** anywhere in `app/` — so user IDs, GraphQL variables, and IPs are not routinely written to logs.
+- ❗ **Verified PII-in-log finding:** `sendGridEmail` debug-logs the **recipient's email address** (`send-grid-mail.ts:170-175`, `to`/`from`/`subject` at debug level). Invite and password-reset flows therefore place member email addresses into `combined.log`.
+- Resolver-level `logger.warn/error` calls carry error metadata only (spot-checked `activityResolver.ts:28`, `commentResolver.ts:79`, `userInviteResolver.ts:87-89`); none were found to log message text or user IDs.
+- **Policy outcome:** deletion does not require a log-purge operation for attribution (no per-user operation logs exist), **but** local log files may contain member email addresses (finding above) — record in the D8 receipt/retention analysis; host log retention is an ops question.
+
+### MongoDB indexes — ✅ verified derived-only
+
+All user-referencing indexes are ordinary secondary indexes on the application collections (e.g. `@@index([userId])` on Activity, Message, MessageRoom participant/`lastActivity`, Notification `userId`/`userIdBy`, `@@index([userId, created])`; `prisma/schema/activity.prisma:23-26`, `messaging.prisma:36-39,53-54,79-81,104-106`). They are **derived structures that follow document updates automatically** — there is no separate index store to clean after account deletion. Denormalized-array index entries (`userIds`) update with the documents.
+
+### Backups — ✅ verified absent in-repo (questionnaire stands)
+
+No backup mechanism exists in the repository (verified 2026-11-24; scripts/cron/`mongodump`/CI all absent). The externally hosted database is the backup surface — the founder/infra questionnaire at the end of this document remains the open item, now narrowed to: snapshot schedule/retention, restore testing, deletion-replay policy, **and SendGrid delivery-log retention** (processor section below).
+
+---
+
+## Verified External Processors
+
+Added 2026-11-30 (#817 scope: "verified processors"; per #576, inspect processors **only where actual use/configuration is verified**). Exactly one external data processor is wired into the runtime.
+
+### SendGrid (`@sendgrid/mail`) — ✅ verified in active use
+
+- **What it is:** transactional email processor; API key from environment, dynamic templates (`app/data/utils/send-grid-mail.ts:8-19`, `121-235`).
+- **Verified call sites (all three):**
+  1. **User invites / access approvals** — invite emails and approval/decline notices (`app/data/resolvers/userInviteResolver.ts:393,460,490`)
+  2. **Investor contact** — contact-form forwarding (`userInviteResolver.ts:267`)
+  3. **Password reset** — reset link to the verified account email (`app/data/resolvers/userResolver.ts:519-525`)
+- **Personal data transmitted:** the **recipient email address**; for password reset, a **single-use 1-hour JWT containing the user ID** plus the **username** in the reset URL (`userResolver.ts:512-518`). Nothing else about the account is sent — no profile data, no content.
+- **D2 relevance (proposed, not implemented):** the password-reset flow (fresh single-use JWT + password-fingerprint binding + rate limit 3/hour/email, verified in Deliverable 2) is the **existing precedent for the D2 30-minute deletion-confirmation link** — same transport, same template mechanism.
+- **Visibility:** the processor sees email addresses and delivery metadata only.
+- **Dependencies:** D2 (confirmation link + completion receipt must go through this same path); D8 (receipt email after verified completion).
+- **Retention basis:** **unknown — provider-side.** SendGrid retains delivery/activity logs (opens, bounces, recipient addresses) for a provider-defined period not controlled by this codebase. **Flagged to the founder/infra questionnaire:** confirm account tier and log-retention setting; state the limitation in the D8 receipt. No other processors are verified (Stripe surface retired per `chore/554-retire-stripe-surface`; Solid Pods are member-controlled storage, not a Quote.Vote processor).
 
 ---
 
@@ -1037,6 +1301,22 @@ These models contain user IDs but no Prisma relations:
 2. ✅ Document current deletion behavior
 3. ✅ Map to D1–D9 policy requirements
 4. ✅ Identify gaps and unknowns
+5. ✅ (2026-11-30, #817) Record per-model owner / identifier / provenance / visibility / retention basis
+6. ✅ (2026-11-30, #817) Close cache/search/log/processor questions as verified findings; correct the Vote and Roster classifications
+
+### Focused implementation follow-ups identified (2026-11-30, per #817 AC2)
+
+Not filed yet — to be raised as separate issues after Stage A review, except where noted. Verified, current-behavior findings (not deletion proposals):
+
+1. **Voting is non-functional:** `addVote`/`deleteVote` have no resolvers while the frontend calls them (`mutation_definition.ts:39-43`, `quotevote-frontend/src/graphql/mutations.ts:324-343`) — the D3 withdrawal rule cannot be built on top of a missing write path; Stage B prerequisite
+2. **`getRoster` exposes buddies' emails** to any authenticated member (`rosterResolver.ts:27,46`)
+3. **`approvePost`/`rejectPost` lack `requireAdmin`** despite the "admin only" SDL contract (`postsResolver.ts:450,491`) — related to the #839 moderation-permission review
+4. **Public read-state exposure:** everyone's `readBy`/`readByDetailed` receipts in public post-chat history (`roomAccess.ts:8-11`, `Message.ts:85-89`)
+5. **Presence reads are unscoped:** any authenticated member can read/subscribe to any other's presence (`heartbeatResolver.ts:70-102`, `subscriptionResolver.ts:106-121`)
+6. **Recipient email addresses written to local log files** at debug level (`send-grid-mail.ts:170-175`) — pair with a rotation policy
+7. **Deleted-member IDs linger in public interaction arrays** (`bookmarkedBy` etc.) — the deletion-workflow cleanup operation itself (Stage B), plus the `dayPoints` no-decrement rule (proposed, founder/PO confirm)
+
+Already filed and overlapping (not duplicated here): #837 (Tag privacy UI-only), #839 (moderator post removal), #841 (six dead operations), #842 (dropped field resolvers).
 
 ### Stage A Deliverables (Next)
 
@@ -1068,7 +1348,7 @@ Verified: **no backup mechanism exists in the repository** — no scripts, no cr
 2. Snapshot schedule and retention period
 3. Whether restores are tested, and where the restore runbook lives
 4. Policy for replaying a deletion against restored backups (the issue requires: "verify restored-backup deletion replay before restored data becomes available to ordinary application use")
-5. Log/processor retention (SendGrid delivery logs, any search index or cache stores)
+5. Log/processor retention — SendGrid delivery/activity logs (verified sole processor; search/cache stores verified absent 2026-11-30, so no longer asked)
 
 ---
 
@@ -1116,4 +1396,23 @@ Runtime verification performed per PO review. Method: repo-wide grep + resolver/
 9. **`accountStatus`** — read at login/refresh/invite flows; **not checked in GraphQL context** (≤15-min residual access window); no write path sets `disabled`
 10. **TermsAcceptance** — written atomically at signup/invite completion with server-derived values (`authentication.ts:236-242`, `userInviteResolver.ts:598-604`)
 
-**Runtime-active writes confirmed for:** Post, Comment, Quote, Vote, Reaction, Message, MessageRoom (`messageWrites.ts:93`), Notification (`notifications.ts:132`), Activity (`activities.ts:58`), BuddyRelationship (`buddyResolver.ts:154-209`), UserBlock (`userBlockResolver.ts:42-44`), UserInvite (`userInviteResolver.ts:227`), BotReport (`userResolver.ts:922`), Presence (`heartbeatResolver.ts:131,150,203`), Typing (`typingResolver.ts:93`), TermsAcceptance (nested).
+**Runtime-active writes confirmed for:** Post, Comment, Quote, Reaction, Message, MessageRoom (`messageWrites.ts:93`), Notification (`notifications.ts:132`), Activity (`activities.ts:58`), BuddyRelationship (`buddyResolver.ts:154-209`), UserBlock (`userBlockResolver.ts:42-44`), UserInvite (`userInviteResolver.ts:227`), BotReport (`userResolver.ts:922`), Presence (`heartbeatResolver.ts:131,150,203`), Typing (`typingResolver.ts:93`), TermsAcceptance (nested). *(Vote removed from this list 2026-11-30 — see the Vote section correction.)*
+
+---
+
+## Appendix: Verification Log (2026-11-30 — issue #817)
+
+Method: per-model GraphQL visibility mapping (SDL + resolver + auth-gate reads, cross-checked against the schema build path `schema.ts:25-57` and `PUBLIC_QUERIES`), plus repo-wide greps for cache/search/log/processor infrastructure. All entries cite file:line in the sections above.
+
+**Corrected:**
+1. **Vote reclassification** — `addVote`/`deleteVote` declared with no resolvers; no vote write path exists anywhere (this corrects this document's earlier "deleteVote exists" claim); frontend still calls both — broken contract; runtime-active count 17 → **16**, legacy count 7 → **8**
+2. **Roster nested reads** — `User.rosters`/`Tag.rosters` field resolvers are dropped at schema build (#842) and resolve `null`; they are broken fields, not public leaks (corrects the 2026-11-24 phrasing "GraphQL-exposed … field resolvers")
+
+**Newly verified:**
+3. **`getRoster` email exposure** — full Mongoose buddy docs returned to the roster owner (`rosterResolver.ts:27,46`) — follow-up candidate
+4. **`approvePost`/`rejectPost` enforcement mismatch** — SDL says "admin only", code enforces only authenticated + actor-match (`postsResolver.ts:450,491`) — follow-up candidate
+5. **Raw user-ID arrays publicly readable** — full list in "GraphQL Visibility — Cross-Cutting Findings"; includes everyone's `readBy` receipts in public post-chat history
+6. **Presence reads** — any authenticated member can read/subscribe to any other member's presence (no buddy check)
+7. **Infrastructure closures** — no search index, no cache store, no Morgan; winston-only local `error.log`/`combined.log` with no rotation; GraphQL logging helpers defined but never called; `sendGridEmail` debug-logs recipient email addresses
+8. **SendGrid is the sole verified external processor** (invites, investor contact, password reset); provider-side log retention unknown → infra questionnaire
+9. **`updatePostBookmark`** — runtime-written, publicly exposed member-interaction array feeding `dayPoints`/trending (`postsResolver.ts:515-565`)

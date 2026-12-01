@@ -30,7 +30,7 @@
 - ✅ "Don't promise what the house cannot deliver" — inventory shows current capabilities
 - ✅ "Distinguish live-system completion from backup/processor expiration" — note backup/processor unknowns
 
-**Status:** ✅ Revised — PO review corrections applied (2026-11-24)
+**Status:** ✅ Revised — PO review corrections applied (2026-11-24); ✅ upgraded for **#817** (2026-11-30) — per-model owner/provenance/visibility/retention fields, verified infrastructure findings (no search/cache/Morgan; winston-only logs; SendGrid sole processor), `bookmarkedBy` runtime classification, and two verified corrections (Vote has no write path at all; Roster nested reads resolve null per #842). See the 2026-11-30 verification log in `01-data-inventory.md`.
 
 **PO-review rework checklist (2026-11-24):**
 - [x] Correct model count in executive summary: 22 → **24 of 27** user-referencing models
