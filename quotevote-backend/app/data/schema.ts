@@ -3,16 +3,18 @@ import { typeDefs } from './type_definition';
 import { JSONScalar, DateScalar, DateTimeScalar, ObjectIdScalar } from './types';
 
 // Import all resolvers
-import { solidResolvers } from './resolvers/solidResolvers';
 import { postsResolver } from './resolvers/postsResolver';
+import { termsResolver } from './resolvers/termsResolver';
 import { featuredPostsResolver } from './resolvers/featuredPostsResolver';
 import { userResolver } from './resolvers/userResolver';
 import { userInviteResolver } from './resolvers/userInviteResolver';
+import { staffResolver } from './resolvers/staffResolver';
 import { tagResolver } from './resolvers/tagResolver';
 import { chatResolver } from './resolvers/chatResolver';
 import { rosterResolver } from './resolvers/rosterResolver';
 import { buddyResolver } from './resolvers/buddyResolver';
 import { quoteResolver } from './resolvers/quoteResolver';
+import { voteResolver } from './resolvers/voteResolver';
 import { commentResolver } from './resolvers/commentResolver';
 import { notificationResolver } from './resolvers/notificationResolver';
 import { activityResolver } from './resolvers/activityResolver';
@@ -35,16 +37,18 @@ export const schema = makeExecutableSchema({
         status: () => 'Active',
       },
     },
-    solidResolvers,
     postsResolver,
+    termsResolver,
     featuredPostsResolver,
     userResolver,
     userInviteResolver,
+    staffResolver,
     tagResolver,
     chatResolver,
     rosterResolver,
     buddyResolver,
     quoteResolver,
+    voteResolver,
     commentResolver,
     notificationResolver,
     activityResolver,

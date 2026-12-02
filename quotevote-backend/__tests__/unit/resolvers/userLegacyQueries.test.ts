@@ -86,7 +86,7 @@ describe('legacy user queries (#623)', () => {
 
     it('matches case-insensitively without a regex and returns no user fields', async () => {
       const ctx = asGuest();
-      (ctx.prisma.user.findMany as jest.Mock).mockResolvedValue([{ status: 4 }]);
+      (ctx.prisma.user.findMany as jest.Mock).mockResolvedValue([{ status: 4, password: 'hash' }]);
 
       const result = await userResolver.Query.checkDuplicateEmail(
         null,
@@ -96,7 +96,7 @@ describe('legacy user queries (#623)', () => {
 
       expect(ctx.prisma.user.findMany).toHaveBeenCalledWith({
         where: { email: { equals: 'Alice@Example.com', mode: 'insensitive' } },
-        select: { status: true },
+        select: { status: true, password: true },
       });
       expect(result).toEqual([{ isDuplicate: false, duplicateCount: 1 }]);
     });
@@ -112,6 +112,32 @@ describe('legacy user queries (#623)', () => {
       );
 
       expect(result).toEqual([]);
+    });
+
+    it('treats an invite that was never used as not a duplicate (#691)', async () => {
+      const ctx = asGuest();
+      (ctx.prisma.user.findMany as jest.Mock).mockResolvedValue([{ status: 4, password: null }]);
+
+      const result = await userResolver.Query.checkDuplicateEmail(
+        null,
+        { email: 'invited@example.com' },
+        ctx
+      );
+
+      expect(result).toEqual([]);
+    });
+
+    it('still reports a declined request as a duplicate', async () => {
+      const ctx = asGuest();
+      (ctx.prisma.user.findMany as jest.Mock).mockResolvedValue([{ status: 2, password: null }]);
+
+      const result = await userResolver.Query.checkDuplicateEmail(
+        null,
+        { email: 'declined@example.com' },
+        ctx
+      );
+
+      expect(result).toEqual([{ isDuplicate: false, duplicateCount: 1 }]);
     });
 
     it('returns an empty list when no account uses the email', async () => {
@@ -137,25 +163,33 @@ describe('legacy user queries (#623)', () => {
       );
     });
 
-    it('lists requested and declined users with the status as a string', async () => {
+    it('lists requested, declined and accepted users with the status as a string', async () => {
       const ctx = asAdmin();
       const joined = new Date('2026-10-16T13:51:48.795Z');
+      const acceptedId = '507f1f77bcf86cd799439013';
+      const memberDoneId = '507f1f77bcf86cd799439014';
       (ctx.prisma.user.findMany as jest.Mock).mockResolvedValue([
-        { id: memberId, email: 'new@example.com', status: 1, joined },
-        { id: adminId, email: 'no@example.com', status: 2, joined },
+        { id: memberId, email: 'new@example.com', status: 1, joined, password: null },
+        { id: adminId, email: 'no@example.com', status: 2, joined, password: null },
+        { id: acceptedId, email: 'yes@example.com', status: 4, joined, password: null },
+        { id: memberDoneId, email: 'done@example.com', status: 4, joined, password: '$2a$hash' },
       ]);
 
       const result = await userInviteResolver.Query.userInviteRequests(null, {}, ctx);
 
       expect(ctx.prisma.user.findMany).toHaveBeenCalledWith({
-        where: { status: { in: [1, 2] } },
+        where: { status: { in: [1, 2, 4] } },
         orderBy: { joined: 'desc' },
-        select: { id: true, email: true, status: true, joined: true },
+        select: { id: true, email: true, status: true, joined: true, password: true },
       });
+      // The password hash is only read to say whether signup is done; it is never returned.
       expect(result).toEqual([
-        { _id: memberId, email: 'new@example.com', status: '1', joined },
-        { _id: adminId, email: 'no@example.com', status: '2', joined },
+        { _id: memberId, email: 'new@example.com', status: '1', joined, signedUp: false },
+        { _id: adminId, email: 'no@example.com', status: '2', joined, signedUp: false },
+        { _id: acceptedId, email: 'yes@example.com', status: '4', joined, signedUp: false },
+        { _id: memberDoneId, email: 'done@example.com', status: '4', joined, signedUp: true },
       ]);
+      expect(JSON.stringify(result)).not.toContain('$2a$hash');
     });
   });
 });

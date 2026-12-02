@@ -239,9 +239,7 @@ describe('RequestInviteDialog', () => {
     });
 
     expect(
-      screen.getByText(
-        /when an account becomes available, an invite will be sent to the email provided/i
-      )
+      screen.getByText(/we’ll email test@example.com when your request is approved/i)
     ).toBeInTheDocument();
   });
 
@@ -307,6 +305,26 @@ describe('RequestInviteDialog', () => {
     console.error = originalError;
   });
 
+  it('tells the person to check their inbox when an invite is still open (#691)', async () => {
+    const user = userEvent.setup({ delay: null });
+    mockMutation.mockRejectedValue(
+      new Error('An invite was already sent to this email. Check your inbox for the signup link.')
+    );
+
+    render(<RequestInviteDialog {...defaultProps} />);
+
+    await user.type(screen.getByPlaceholderText(/enter your email address/i), 'test@example.com');
+    await user.click(screen.getByRole('button', { name: /^Request Invite$/ }));
+
+    expect(
+      await screen.findByText(
+        'An invite was already sent to this email. Check your inbox for the signup link.'
+      )
+    ).toBeInTheDocument();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it('submits on Enter key press', async () => {
     const user = userEvent.setup({ delay: null });
     render(<RequestInviteDialog {...defaultProps} />);
@@ -363,9 +381,9 @@ describe('RequestInviteDialog', () => {
     mockPathname.mockReturnValue('/current-page');
     mockSearchParams.toString.mockReturnValue('param=value');
 
-    render(<RequestInviteDialog {...defaultProps} />);
+    render(<RequestInviteDialog {...defaultProps} view="login" />);
 
-    const loginLink = screen.getByRole('link', { name: /open full login page/i });
+    const loginLink = screen.getByRole('link', { name: /open the full login page/i });
     expect(loginLink).toHaveAttribute(
       'href',
       expect.stringContaining('/auths/login?callbackUrl=')
@@ -378,7 +396,7 @@ describe('RequestInviteDialog', () => {
     const missionLink = screen.getByRole('link', {
       name: /learn more about our mission/i,
     });
-    expect(missionLink).toHaveAttribute('href', '/auths/request-access#mission');
+    expect(missionLink).toHaveAttribute('href', '/about');
   });
 
   it('cleans up timeout on unmount', async () => {

@@ -141,6 +141,8 @@ export interface LoaderProps {
 }
 
 export interface PaginationProps {
+  /** Word after the total, e.g. "posts"; empty for mixed lists. */
+  itemLabel?: string;
   /**
    * Current page number (1-indexed)
    */
@@ -199,6 +201,8 @@ export interface StickyPaginationWrapperProps {
 }
 
 export interface PaginatedListProps<T = unknown> {
+  /** Word after the total in the pager; defaults to "posts". */
+  itemLabel?: string;
   // Data props
   /**
    * Array of data items to paginate
@@ -455,6 +459,10 @@ export interface SettingsSaveButtonProps extends React.ComponentProps<'button'> 
 }
 
 export interface FollowButtonProps {
+  /** Redesign look: green Follow; Following in blue that turns into a red Unfollow on hover. */
+  design?: boolean;
+  /** Small size, as in lists. */
+  small?: boolean;
   /**
    * Whether the user is currently following
    */
@@ -640,12 +648,12 @@ export interface PasswordResetProps {
 }
 
 // SubmitPost Component Types
-export interface Group {
+export interface Tag {
   _id: string;
   title: string;
   description?: string;
   url?: string;
-  privacy?: 'public' | 'private';
+  privacy?: 'public' | 'private' | 'restricted';
   creatorId?: string;
   adminIds?: string[];
   allowedUserIds?: string[];
@@ -663,7 +671,7 @@ export interface SubmitPostFormProps {
   /**
    * Array of available tags for selection
    */
-  options?: Group[];
+  options?: Tag[];
   /**
    * Current user object
    */
@@ -677,33 +685,21 @@ export interface SubmitPostFormProps {
   setOpen: (open: boolean) => void;
 }
 
-export interface SubmitPostAlertProps {
-  /**
-   * Callback to hide the alert
-   */
-  hideAlert: () => void;
-  /**
-   * Shareable link URL for the created post
-   */
-  shareableLink?: string;
-  /**
-   * Error object if post creation failed
-   */
-  error?: Error | { message?: string; toString?: () => string } | null;
-  /**
-   * Callback to set alert visibility
-   */
-  setShowAlert: (show: boolean) => void;
-  /**
-   * Callback to close the submit post dialog/modal
-   */
-  setOpen: (open: boolean) => void;
+/** The Create quote preview: the post as it will look, from the form's current values. */
+export interface SubmitPostPreviewProps {
+  title: string;
+  text: string;
+  tagTitle?: string;
+  citationUrl?: string;
+  attribution?: string;
+  username: string;
+  avatar?: string | Record<string, unknown> | null;
 }
 
 export interface SubmitPostFormValues {
   title: string;
   text: string;
-  tag: Group | { title: string } | string;
+  tag: Tag | { title: string } | string;
 }
 
 // Quotes Component Types

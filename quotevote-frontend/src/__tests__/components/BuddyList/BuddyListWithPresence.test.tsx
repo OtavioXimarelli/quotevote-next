@@ -12,7 +12,7 @@
 import { render, screen, fireEvent, waitFor } from '@/__tests__/utils/test-utils'
 import BuddyListWithPresence from '@/components/BuddyList/BuddyListWithPresence'
 import { useAppStore } from '@/store'
-import { GET_BUDDY_LIST, GET_ROSTER } from '@/graphql/queries'
+import { GET_BUDDY_LIST, GET_BUDDY_REQUESTS } from '@/graphql/queries'
 import { toast } from 'sonner'
 
 jest.mock('sonner', () => ({
@@ -40,23 +40,27 @@ jest.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
 }))
 
-// Mock useRosterManagement
+// Mock useBuddyManagement
 const mockAcceptBuddy = jest.fn().mockResolvedValue({})
 const mockDeclineBuddy = jest.fn().mockResolvedValue({})
-jest.mock('@/hooks/useRosterManagement', () => ({
-  useRosterManagement: jest.fn(() => ({
+jest.mock('@/hooks/useBuddyManagement', () => ({
+  useBuddyManagement: jest.fn(() => ({
         acceptBuddy: mockAcceptBuddy,
         declineBuddy: mockDeclineBuddy,
   })),
 }))
 
-// Mock BuddyItemList
+// Mock BuddyItemList: one row per buddy, in the order given
 jest.mock('@/components/BuddyList/BuddyItemList', () => ({
   __esModule: true,
-  default: ({ buddyList }: { buddyList: unknown[] }) => (
-    <div data-testid="buddy-item-list">
-      {buddyList.length} buddies
-    </div>
+  default: ({ buddyList }: { buddyList: { Text?: string; presence?: { status?: string } }[] }) => (
+    <ul data-testid="buddy-item-list" data-count={buddyList.length}>
+      {buddyList.map((b) => (
+        <li key={b.Text} data-status={b.presence?.status}>
+          {b.Text}
+        </li>
+      ))}
+    </ul>
   ),
 }))
 
@@ -110,30 +114,26 @@ const mockBuddyListEntries = [
   },
 ]
 
-const mockRosterEntries = [
+const mockOutgoingRequests = [
   {
-    _id: 'roster1',
-    userId: 'user2',
-    buddyId: 'user1',
-    status: 'accepted',
-    initiatedBy: 'user2',
-    buddy: { _id: 'user2', username: 'buddy1', avatar: null },
+    _id: 'req0',
+    status: 'pending',
+    requester: { _id: 'user1', username: 'currentuser' },
+    recipient: { _id: 'user5', username: 'someone' },
   },
 ]
 
-const mockPendingRosterEntries = [
+const mockPendingRequests = [
   {
     _id: 'req1',
-    userId: 'user4',
-    buddyId: 'user1',
     status: 'pending',
-    initiatedBy: 'user4',
-    buddy: {
+    requester: {
       _id: 'user4',
       username: 'requester',
       name: 'Requester User',
       avatar: 'https://example.com/avatar3.jpg',
     },
+    recipient: { _id: 'user1', username: 'currentuser' },
   },
 ]
 
@@ -151,9 +151,9 @@ describe('BuddyListWithPresence', () => {
           refetch: jest.fn(),
         }
                                 }
-      if (query === GET_ROSTER) {
+      if (query === GET_BUDDY_REQUESTS) {
         return {
-          data: { getRoster: mockRosterEntries },
+          data: { buddyRequests: mockOutgoingRequests },
           loading: false,
           error: undefined,
           refetch: jest.fn(),
@@ -234,20 +234,81 @@ describe('BuddyListWithPresence', () => {
     })
   })
 
-  it('renders buddy list grouped by presence status', async () => {
-    render(
-      <BuddyListWithPresence />
+  it('renders one flat buddy list in presence order, hiding invisible buddies', async () => {
+    const entry = (id: string, name: string, status: string) => ({
+      user: { _id: id, username: name.toLowerCase(), name },
+      presence: { status },
+    })
+    mockUseQuery.mockImplementation((query) => {
+      if (query === GET_BUDDY_LIST) {
+        return {
+          data: {
+            getBuddyList: [
+              entry('u-off', 'Olive', 'offline'),
+              entry('u-dnd', 'Dana', 'dnd'),
+              entry('u-inv', 'Ivan', 'invisible'),
+              entry('u-away', 'Abe', 'away'),
+              entry('u-on', 'Nina', 'online'),
+            ],
+          },
+          loading: false,
+          refetch: jest.fn(),
+        }
+      }
+      return { data: { buddyRequests: [] }, loading: false, refetch: jest.fn() }
+    })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    mockUseAppStore.mockImplementation((selector: any) =>
+      selector({
+        user: { data: mockCurrentUser },
+        chat: { presenceMap: {} },
+        setBuddyList: jest.fn(),
+      })
     )
 
-    await waitFor(() => {
-      // There will be multiple buddy-item-list elements (one per presence group)
-      const buddyLists = screen.getAllByTestId('buddy-item-list')
-      expect(buddyLists.length).toBeGreaterThan(0)
-    })
+    render(<BuddyListWithPresence />)
 
-    // Should show presence sections - the component renders status labels like "online (1)" or "away (1)"
-    expect(screen.getByText(/online/i)).toBeInTheDocument()
-    expect(screen.getByText(/away/i)).toBeInTheDocument()
+    expect(await screen.findByTestId('buddy-list-with-presence')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Buddies · 4' })).toBeInTheDocument()
+    const lists = screen.getAllByTestId('buddy-item-list')
+    expect(lists).toHaveLength(1)
+    const rows = Array.from(lists[0].querySelectorAll('li')).map((li) => li.textContent)
+    expect(rows).toEqual(['Nina', 'Abe', 'Dana', 'Olive'])
+    expect(screen.queryByText('Ivan')).not.toBeInTheDocument()
+  })
+
+  it('takes live presence from the store over the list query', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    mockUseAppStore.mockImplementation((selector: any) =>
+      selector({
+        user: { data: mockCurrentUser },
+        chat: { presenceMap: { user2: { status: 'offline' }, user3: { status: 'online' } } },
+        setBuddyList: jest.fn(),
+      })
+    )
+
+    render(<BuddyListWithPresence />)
+
+    const list = await screen.findByTestId('buddy-item-list')
+    const rows = Array.from(list.querySelectorAll('li')).map((li) => li.textContent)
+    expect(rows).toEqual(['Buddy Two', 'Buddy One'])
+  })
+
+  it('says so when there are no buddies yet', async () => {
+    mockUseQuery.mockImplementation((query) =>
+      query === GET_BUDDY_LIST
+        ? { data: { getBuddyList: [] }, loading: false, refetch: jest.fn() }
+        : { data: { buddyRequests: [] }, loading: false, refetch: jest.fn() }
+    )
+
+    render(<BuddyListWithPresence />)
+
+    expect(
+      await screen.findByText('No buddies yet. Use Add buddy above to find someone.')
+    ).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Buddies · 0' })).toBeInTheDocument()
+    expect(screen.queryByTestId('buddy-item-list')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Pending requests/)).not.toBeInTheDocument()
   })
 
   it('renders pending requests section when requests exist', async () => {
@@ -260,9 +321,9 @@ describe('BuddyListWithPresence', () => {
           refetch: jest.fn(),
         }
       }
-      if (query === GET_ROSTER) {
+      if (query === GET_BUDDY_REQUESTS) {
         return {
-          data: { getRoster: mockPendingRosterEntries },
+          data: { buddyRequests: [...mockOutgoingRequests, ...mockPendingRequests] },
           loading: false,
           error: undefined,
           refetch: jest.fn(),
@@ -273,10 +334,19 @@ describe('BuddyListWithPresence', () => {
 
     render(<BuddyListWithPresence />)
 
-    await waitFor(() => {
-      expect(screen.getByText('Pending Requests')).toBeInTheDocument()
-      expect(screen.getByText('Requester User')).toBeInTheDocument()
-    }, { timeout: 3000 })
+    expect(
+      await screen.findByRole('heading', { name: 'Pending requests · 1' })
+    ).toBeInTheDocument()
+    expect(screen.getByText('Requester User')).toBeInTheDocument()
+    expect(screen.getByText('Wants to be your buddy')).toBeInTheDocument()
+    // My own outgoing request is not something I can accept
+    expect(screen.queryByText('someone')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Accept Requester User' })).toHaveTextContent(
+      'Accept'
+    )
+    expect(screen.getByRole('button', { name: 'Decline Requester User' })).toHaveTextContent(
+      'Decline'
+    )
   })
 
   it('accepts buddy request when accept button is clicked', async () => {
@@ -292,9 +362,9 @@ describe('BuddyListWithPresence', () => {
           refetch: jest.fn(),
         }
       }
-      if (query === GET_ROSTER) {
+      if (query === GET_BUDDY_REQUESTS) {
         return {
-          data: { getRoster: mockPendingRosterEntries },
+          data: { buddyRequests: [...mockOutgoingRequests, ...mockPendingRequests] },
           loading: false,
           error: undefined,
           refetch: jest.fn(),
@@ -322,16 +392,12 @@ describe('BuddyListWithPresence', () => {
       expect(screen.getByText('Requester User')).toBeInTheDocument()
     }, { timeout: 3000 })
 
-    // Find accept button (Check icon)
-    const acceptButtons = screen.getAllByTitle('Accept')
-    if (acceptButtons.length > 0) {
-      fireEvent.click(acceptButtons[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Accept Requester User' }))
 
-      await waitFor(() => {
-        expect(mockAcceptBuddy).toHaveBeenCalledWith('req1')
-        expect(toast.success).toHaveBeenCalledWith('Buddy request accepted!')
-      })
-    }
+    await waitFor(() => {
+      expect(mockAcceptBuddy).toHaveBeenCalledWith('req1')
+      expect(toast.success).toHaveBeenCalledWith('Buddy request accepted!')
+    })
   })
 
   it('declines buddy request when decline button is clicked', async () => {
@@ -347,9 +413,9 @@ describe('BuddyListWithPresence', () => {
           refetch: jest.fn(),
         }
       }
-      if (query === GET_ROSTER) {
+      if (query === GET_BUDDY_REQUESTS) {
         return {
-          data: { getRoster: mockPendingRosterEntries },
+          data: { buddyRequests: [...mockOutgoingRequests, ...mockPendingRequests] },
           loading: false,
           error: undefined,
           refetch: jest.fn(),
@@ -377,16 +443,12 @@ describe('BuddyListWithPresence', () => {
       expect(screen.getByText('Requester User')).toBeInTheDocument()
     }, { timeout: 3000 })
 
-    // Find decline button (X icon)
-    const declineButtons = screen.getAllByTitle('Decline')
-    if (declineButtons.length > 0) {
-      fireEvent.click(declineButtons[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Decline Requester User' }))
 
-      await waitFor(() => {
-        expect(mockDeclineBuddy).toHaveBeenCalledWith('req1')
-        expect(toast).toHaveBeenCalledWith('Buddy request declined')
-      })
-    }
+    await waitFor(() => {
+      expect(mockDeclineBuddy).toHaveBeenCalledWith('req1')
+      expect(toast).toHaveBeenCalledWith('Buddy request declined')
+    })
   })
 
   it('filters buddies by search query', async () => {
@@ -402,31 +464,27 @@ describe('BuddyListWithPresence', () => {
     })
 
     // Verify that the filtered results are shown
-    const buddyLists = screen.getAllByTestId('buddy-item-list')
-    expect(buddyLists.length).toBeGreaterThan(0)
+    expect(screen.getByTestId('buddy-item-list')).toHaveAttribute('data-count', '2')
+    expect(screen.getByRole('heading', { name: 'Buddies · 2' })).toBeInTheDocument()
   })
 
   it('finds a buddy by @username as well as by name (#531)', async () => {
     const { rerender } = render(<BuddyListWithPresence search="@buddy2" />)
 
-    expect(await screen.findByText('1 buddies')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Away (1)' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: /online/i })).not.toBeInTheDocument()
+    expect(await screen.findByText('Buddy Two')).toBeInTheDocument()
+    expect(screen.queryByText('Buddy One')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Buddies · 1' })).toBeInTheDocument()
 
     rerender(<BuddyListWithPresence search="buddy one" />)
-    expect(await screen.findByRole('heading', { name: 'Online (1)' })).toBeInTheDocument()
+    expect(await screen.findByText('Buddy One')).toBeInTheDocument()
+    expect(screen.queryByText('Buddy Two')).not.toBeInTheDocument()
   })
 
   it('says so when no buddy matches the search', async () => {
     render(<BuddyListWithPresence search="@nobody" />)
     expect(await screen.findByTestId('buddy-empty-search')).toHaveTextContent('No buddies match “@nobody”.')
-  })
-
-  it('marks the Away section with a distinct yellow (#531)', async () => {
-    render(<BuddyListWithPresence />)
-    const heading = await screen.findByRole('heading', { name: 'Away (1)' })
-    expect(heading.className).toContain('text-[#854d0e]')
-    expect(heading.previousElementSibling?.className).toContain('bg-[#facc15]')
+    // The "no buddies yet" hint is only for an empty list, not an empty search
+    expect(screen.queryByText(/No buddies yet/)).not.toBeInTheDocument()
   })
 
   it('uses theme colours, so the list is readable in dark mode', async () => {
@@ -440,8 +498,8 @@ describe('BuddyListWithPresence', () => {
       if (query === GET_BUDDY_LIST) {
         return { data: { getBuddyList: mockBuddyListEntries }, loading: false, refetch: jest.fn() }
       }
-      if (query === GET_ROSTER) {
-        return { data: { getRoster: mockPendingRosterEntries }, loading: false, refetch: jest.fn() }
+      if (query === GET_BUDDY_REQUESTS) {
+        return { data: { buddyRequests: mockPendingRequests }, loading: false, refetch: jest.fn() }
       }
       return { data: undefined, loading: false, refetch: jest.fn() }
     })
@@ -464,9 +522,9 @@ describe('BuddyListWithPresence', () => {
           refetch: jest.fn(),
         }
       }
-      if (query === GET_ROSTER) {
+      if (query === GET_BUDDY_REQUESTS) {
         return {
-          data: { getRoster: mockPendingRosterEntries },
+          data: { buddyRequests: [...mockOutgoingRequests, ...mockPendingRequests] },
           loading: false,
           error: undefined,
           refetch: jest.fn(),
@@ -494,14 +552,11 @@ describe('BuddyListWithPresence', () => {
       expect(screen.getByText('Requester User')).toBeInTheDocument()
     }, { timeout: 3000 })
 
-    const acceptButtons = screen.getAllByTitle('Accept')
-    if (acceptButtons.length > 0) {
-      fireEvent.click(acceptButtons[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Accept Requester User' }))
 
-      await waitFor(() => {
-        expect(toast.error).toHaveBeenCalledWith(expect.any(String))
-      })
-    }
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Failed to accept')
+    })
   })
 
   it('syncs buddy list to store when data is loaded', async () => {

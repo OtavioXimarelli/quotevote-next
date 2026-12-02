@@ -3,11 +3,9 @@ import * as jwt from 'jsonwebtoken';
 import * as bcrypt from 'bcryptjs';
 import { GraphQLError } from 'graphql';
 import type { Request, Response } from 'express';
-import { Prisma } from '@prisma/client';
 import { logger } from './logger';
 import { prisma } from '~/lib/prisma';
 import type { JWTPayload, PasswordResetTokenPayload } from '../../types/express';
-import { CURRENT_TERMS_HASH, CURRENT_TERMS_VERSION, isCurrentTermsVersion } from './termsPolicy';
 
 /**
  * Environment Variables correctly typed via process.env augmentation
@@ -32,36 +30,40 @@ const safeSecret = JWT_SECRET || 'dev_jwt_secret_fallback_do_not_use_in_prod';
 export const INVITE_SIGNUP_TOKEN_TYPE = 'invite_signup' as const;
 export const INVITE_SIGNUP_TOKEN_PURPOSE = 'completeSignup' as const;
 
+/** How long an admin-approved signup link stays valid. */
+export const ADMIN_INVITE_TTL_SECONDS = 60 * 60 * 24;
+
+/** How long a member's invite link stays valid (#672). */
+export const MEMBER_INVITE_TTL_SECONDS = 60 * 60 * 24 * 7;
+
 export interface InviteSignupTokenPayload {
   userId: string;
   type: typeof INVITE_SIGNUP_TOKEN_TYPE;
   purpose: typeof INVITE_SIGNUP_TOKEN_PURPOSE;
+  /** The UserInvite row that decides if the link still works (member invites, approvals). */
+  inviteId: string;
+  /** The address the invite was sent to. */
+  email: string;
   iat?: number;
   exp?: number;
 }
 
 /**
- * Formats a string to title case (e.g., "fast_food" -> "Fast_food").
- * @param str The string to format.
- * @returns The formatted string.
- */
-export const toTitleCase = (str: string): string => {
-  if (!str) return '';
-  return str.charAt(0).toUpperCase() + str.slice(1).toLowerCase();
-};
-
-/**
- * Issues a one-day invite-signup token. Valid only for `completeSignup`, never
- * as a general GraphQL session.
+ * Issues an invite-signup token. Valid only for `completeSignup`, never as a
+ * general GraphQL session. Every link is bound to its `UserInvite` and recipient
+ * (#704), so the invite row decides whether it still works and it works once.
  */
 export const generateInviteSignupToken = (
   userId: string,
-  expiresInSeconds = 60 * 60 * 24
+  expiresInSeconds: number,
+  invite: { inviteId: string; email: string }
 ): string => {
   const payload: InviteSignupTokenPayload = {
     userId,
     type: INVITE_SIGNUP_TOKEN_TYPE,
     purpose: INVITE_SIGNUP_TOKEN_PURPOSE,
+    inviteId: invite.inviteId,
+    email: invite.email,
   };
   return jwt.sign(payload, safeSecret, { expiresIn: expiresInSeconds });
 };
@@ -77,7 +79,10 @@ export const verifyInviteSignupToken = (rawToken: string): InviteSignupTokenPayl
     if (
       decoded.type !== INVITE_SIGNUP_TOKEN_TYPE ||
       decoded.purpose !== INVITE_SIGNUP_TOKEN_PURPOSE ||
-      !decoded.userId
+      !decoded.userId ||
+      // Every link names its invite and recipient (#704).
+      !decoded.inviteId ||
+      !decoded.email
     ) {
       throw new GraphQLError('Invalid invite signup token', {
         extensions: { code: 'UNAUTHENTICATED' },
@@ -173,103 +178,13 @@ export const isPasswordResetTokenCurrent = (
 };
 
 /**
- * Registers a new user after validating required fields, Terms version, and
- * username uniqueness. Creates the user and TermsAcceptance atomically.
+ * Direct registration is closed: membership is invitation-only, so accounts are only
+ * activated by the completeSignup mutation after an admin approves a request.
  */
-export const register = async (req: Request, res: Response): Promise<void> => {
-  logger.info('Registering new user', { username: req.body.username });
-  try {
-    const requiredFields = ['name', 'email', 'username', 'password'];
-
-    for (const field of requiredFields) {
-      if (!req.body[field]) {
-        res.status(400).json({
-          error_message: `${toTitleCase(field)} is required.`,
-        });
-        return;
-      }
-    }
-
-    const acceptedTermsVersion = req.body.acceptedTermsVersion;
-    if (!isCurrentTermsVersion(acceptedTermsVersion)) {
-      res.status(400).json({
-        error_message: 'You must accept the current Terms of Service to create an account.',
-      });
-      return;
-    }
-
-    // Check if user already exists
-    const existingUser = await prisma.user.findFirst({
-      where: {
-        OR: [{ username: req.body.username }, { email: req.body.email }],
-      },
-      select: { id: true, username: true, email: true },
-    });
-    if (existingUser) {
-      // OR can match on either field — identify which one(s) collided.
-      const usernameConflict = existingUser.username === req.body.username;
-      const emailConflict = existingUser.email === req.body.email;
-      const conflict =
-        usernameConflict && !emailConflict
-          ? `Username ${existingUser.username} already exists!`
-          : emailConflict && !usernameConflict
-            ? 'Email already exists!'
-            : 'Username or email already exists!';
-      res.status(409).json({
-        error_message: conflict,
-      });
-      return;
-    }
-
-    const { name, email, username, password, status } = req.body;
-
-    // Hash password explicitly (Prisma has no hooks)
-    const hashedPassword = await generateHashPassword(password);
-
-    const user = await prisma.user.create({
-      data: {
-        name,
-        email,
-        username,
-        password: hashedPassword,
-        accountStatus: status === 'disabled' ? 'disabled' : 'active',
-        termsAcceptances: {
-          create: {
-            termsVersion: CURRENT_TERMS_VERSION,
-            termsHash: CURRENT_TERMS_HASH,
-            source: 'direct_registration',
-          },
-        },
-      },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        username: true,
-      },
-    });
-
-    res.status(201).json({
-      message: 'User registered successfully',
-      user: {
-        _id: user.id,
-        name: user.name,
-        email: user.email,
-        username: user.username,
-      },
-    });
-  } catch (err) {
-    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-      res.status(409).json({
-        error_message: 'Username or email already exists!',
-      });
-      return;
-    }
-    logger.error('Registration error', { error: err });
-    res.status(500).json({
-      error_message: 'Error saving user',
-    });
-  }
+export const register = (_req: Request, res: Response): void => {
+  res.status(403).json({
+    error_message: 'Quote.Vote is invitation-only. Request access to join.',
+  });
 };
 
 /**
@@ -292,6 +207,45 @@ interface AddCreatorToUserParams {
   requirePassword?: boolean;
 }
 
+const SIGN_IN_SELECT = {
+  id: true,
+  password: true,
+  email: true,
+  username: true,
+  isAdmin: true,
+  isModerator: true,
+  isInviteApprover: true,
+  accountStatus: true,
+  name: true,
+  avatar: true,
+  bio: true,
+} as const;
+
+const EMAIL_PATTERN = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
+
+/**
+ * Finds the account for a sign-in by username or email, the way legacy does.
+ *
+ * Legacy saves usernames and emails lowercased and trimmed, and Mongoose applies the
+ * same to the search, so "Louis" or "louis@Example.com " signs in there. The exact
+ * spelling is tried first, because accounts created here may keep capitals in the
+ * username, then the lowercase form. Both are plain equality lookups.
+ */
+export const findSignInAccount = async (input: string) => {
+  const typed = input.trim();
+  if (!typed) return null;
+  const field = EMAIL_PATTERN.test(typed) ? 'email' : 'username';
+
+  const exact = await prisma.user.findFirst({
+    where: { [field]: typed },
+    select: SIGN_IN_SELECT,
+  });
+  const lower = typed.toLowerCase();
+  if (exact || lower === typed) return exact;
+
+  return prisma.user.findFirst({ where: { [field]: lower }, select: SIGN_IN_SELECT });
+};
+
 /**
  * Internal helper to generate a JWT token and handle user authentication response.
  * @param params Authentication parameters including username and password.
@@ -308,21 +262,8 @@ export const addCreatorToUser = async (
   expiresIn: number = 60 * 15, // Default 15 minutes for access token
   tokenOnly: boolean = false
 ): Promise<Response | string | void> => {
-  const isEmail = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i.test(username);
-  const user = await prisma.user.findFirst({
-    where: isEmail ? { email: username } : { username },
-    select: {
-      id: true,
-      password: true,
-      email: true,
-      username: true,
-      isAdmin: true,
-      accountStatus: true,
-      name: true,
-      avatar: true,
-      bio: true,
-    },
-  });
+  if (typeof username !== 'string') return invalidUserPassword(res);
+  const user = await findSignInAccount(username);
 
   if (!user) {
     return invalidUserPassword(res);
@@ -352,7 +293,7 @@ export const addCreatorToUser = async (
   };
 
   const accessToken = jwt.sign(payload, safeSecret, { expiresIn });
-  const refreshToken = generateRefreshToken(payload);
+  const refreshToken = generateRefreshToken(payload, user.password);
 
   if (tokenOnly) {
     return accessToken;
@@ -374,6 +315,8 @@ export const addCreatorToUser = async (
       username: user.username,
       email: user.email,
       admin: user.isAdmin,
+      isModerator: user.isModerator,
+      isInviteApprover: user.isInviteApprover,
       accountStatus: user.accountStatus,
       avatar: user.avatar ?? null,
       bio: user.bio ?? '',
@@ -428,18 +371,44 @@ export const authenticate = async (req: Request, res: Response): Promise<Respons
   ) as Promise<Response | void>;
 };
 
+/** Refresh tokens last 7 days. */
+export const REFRESH_TOKEN_TYPE = 'refresh' as const;
+
+interface RefreshTokenPayload {
+  userId: string;
+  type: typeof REFRESH_TOKEN_TYPE;
+  /** Fingerprint of the password hash it was issued against (#748). */
+  pwd?: string;
+}
+
 /**
- * Generates a long-lived refresh token.
+ * Generates a long-lived refresh token, tied to the account's current password: a new
+ * password changes the hash, so refresh tokens issued before it stop working (#748).
  * @param payload The JWT payload.
+ * @param passwordHash The account's stored password hash.
  * @returns The signed refresh token.
  */
-export const generateRefreshToken = (payload: JWTPayload): string => {
-  // Refresh tokens typically don't have sensitive info beyond ID
-  const refreshPayload = {
+export const generateRefreshToken = (
+  payload: JWTPayload,
+  passwordHash: string | null | undefined
+): string => {
+  const refreshPayload: RefreshTokenPayload = {
     userId: payload.userId,
-    type: 'refresh',
+    type: REFRESH_TOKEN_TYPE,
+    pwd: passwordFingerprint(passwordHash),
   };
   return jwt.sign(refreshPayload, safeSecret, { expiresIn: '7d' });
+};
+
+/** True while the account's password is still the one the refresh token was issued for. */
+export const isRefreshTokenCurrent = (
+  payload: Pick<RefreshTokenPayload, 'pwd'>,
+  passwordHash: string | null | undefined
+): boolean => {
+  if (typeof payload.pwd !== 'string') return false;
+  const expected = Buffer.from(passwordFingerprint(passwordHash));
+  const actual = Buffer.from(payload.pwd);
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
 };
 
 /**
@@ -456,9 +425,9 @@ export const refresh = async (req: Request, res: Response): Promise<Response | v
   }
 
   try {
-    const decoded = jwt.verify(refreshToken, safeSecret) as { userId: string; type: string };
+    const decoded = jwt.verify(refreshToken, safeSecret) as RefreshTokenPayload;
 
-    if (decoded.type !== 'refresh') {
+    if (decoded.type !== REFRESH_TOKEN_TYPE) {
       return res.status(401).json({ message: 'Invalid refresh token type.' });
     }
 
@@ -470,10 +439,16 @@ export const refresh = async (req: Request, res: Response): Promise<Response | v
         username: true,
         isAdmin: true,
         accountStatus: true,
+        password: true,
       },
     });
     if (!user || user.accountStatus === 'disabled') {
       return res.status(401).json({ message: 'User not found or account disabled.' });
+    }
+    // A new password ends sign-ins made before it, including ones issued before
+    // refresh tokens carried the password fingerprint (#748).
+    if (!isRefreshTokenCurrent(decoded, user.password)) {
+      return res.status(401).json({ message: 'Invalid or expired refresh token.' });
     }
 
     const payload: JWTPayload = {
@@ -515,7 +490,7 @@ export const verifyToken = async (authToken: string): Promise<JWTPayload> => {
     if (
       decoded.type === INVITE_SIGNUP_TOKEN_TYPE ||
       decoded.type === PASSWORD_RESET_TOKEN_TYPE ||
-      decoded.type === 'refresh' ||
+      decoded.type === REFRESH_TOKEN_TYPE ||
       decoded.purpose === INVITE_SIGNUP_TOKEN_PURPOSE
     ) {
       throw new GraphQLError('Token issued cannot be used in this endpoint.', {

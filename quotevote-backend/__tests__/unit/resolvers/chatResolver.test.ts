@@ -3,6 +3,7 @@ import { MESSAGE_ROOM_SELECT } from '~/data/resolvers/utils/chatRooms';
 import { MESSAGE_RECORD_SELECT } from '~/data/resolvers/utils/commentsQuotes';
 import { PUBLIC_USER_SELECT } from '~/data/utils/userPrismaMapper';
 
+const MESSAGE_OID = '64b000000000000000000001';
 const date = new Date('2026-01-01T00:00:00.000Z');
 
 const createContext = () => ({
@@ -12,10 +13,13 @@ const createContext = () => ({
       findUnique: jest.fn(),
       findFirst: jest.fn(),
       findMany: jest.fn(),
+      // The caller's room ids; the tests below set the rooms through findMany.
+      findRaw: jest.fn().mockResolvedValue([{ _id: { $oid: 'room-id' } }]),
       update: jest.fn(),
     },
     message: {
       findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
       groupBy: jest.fn().mockResolvedValue([]),
       create: jest.fn(),
     },
@@ -82,6 +86,7 @@ describe('chatResolver Prisma queries', () => {
     // Legacy direct rooms are marked by messageType; isDirect is false on all of them.
     expect(context.prisma.messageRoom.findFirst).toHaveBeenCalledWith({
       where: { userIds: { hasEvery: [me, bobId] }, messageType: 'USER' },
+      orderBy: { id: 'asc' },
       select: MESSAGE_ROOM_SELECT,
     });
     expect(result).toMatchObject({
@@ -105,6 +110,69 @@ describe('chatResolver Prisma queries', () => {
       chatResolver.Query.messageRoom({}, { otherUserId: bobId }, context as never)
     ).resolves.toBeNull();
     expect(context.prisma.messageRoom.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("adds each room's newest message with its sender, in one query", async () => {
+    const context = createContext();
+    context.userId = me;
+    context.prisma.messageRoom.findMany.mockResolvedValue([
+      room({ id: dmId, userIds: [me, bobId], lastActivity: day(2) }),
+      room({ id: quietDmId, userIds: [me, carolId], lastActivity: day(1) }),
+    ]);
+    context.prisma.message.groupBy.mockResolvedValue([
+      { messageRoomId: dmId, _max: { created: day(5) } },
+      { messageRoomId: quietDmId, _max: { created: day(3) } },
+    ]);
+    context.prisma.message.findMany.mockImplementation(({ where }: { where: { OR?: unknown } }) =>
+      Promise.resolve(
+        where.OR
+          ? [
+              {
+                messageRoomId: dmId,
+                userId: me,
+                userName: null,
+                text: 'See you at the hearing',
+                created: day(5),
+                readBy: [me, bobId],
+                deleted: false,
+              },
+              {
+                messageRoomId: quietDmId,
+                userId: carolId,
+                userName: 'carol',
+                text: 'gone',
+                created: day(3),
+                readBy: [],
+                deleted: true,
+              },
+            ]
+          : []
+      )
+    );
+    context.prisma.user.findMany.mockResolvedValue([bob, carol]);
+
+    const rooms = await chatResolver.Query.messageRooms({}, {}, context as never);
+
+    expect(context.prisma.message.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          OR: [
+            { messageRoomId: dmId, created: day(5) },
+            { messageRoomId: quietDmId, created: day(3) },
+          ],
+        },
+      })
+    );
+    expect(rooms[0].lastMessage).toEqual({
+      text: 'See you at the hearing',
+      userId: me,
+      userName: null,
+      created: day(5),
+      // Bob read it, so the list shows ✓✓.
+      readByOther: true,
+    });
+    // A deleted newest message shows no preview.
+    expect(rooms[1].lastMessage).toBeNull();
   });
 
   it('lists rooms with the fields the chat list shows, newest message first', async () => {
@@ -139,7 +207,7 @@ describe('chatResolver Prisma queries', () => {
     const rooms = await chatResolver.Query.messageRooms({}, {}, context as never);
 
     expect(context.prisma.messageRoom.findMany).toHaveBeenCalledWith({
-      where: { userIds: { has: me } },
+      where: { id: { in: ['room-id'] } },
       select: MESSAGE_ROOM_SELECT,
     });
     expect(MESSAGE_ROOM_SELECT).not.toHaveProperty('createdAt');
@@ -202,6 +270,40 @@ describe('chatResolver Prisma queries', () => {
     expect(listed.map((r) => r._id).sort()).toEqual([postRoomId, otherPostRoom].sort());
   });
 
+  it('skips rooms saved with an empty member, so they never break the list (#713)', async () => {
+    const context = createContext();
+    context.userId = me;
+    context.prisma.messageRoom.findRaw.mockResolvedValue([
+      { _id: { $oid: dmId } },
+      { _id: 'not-an-oid' },
+    ]);
+    context.prisma.messageRoom.findMany.mockResolvedValue([
+      room({ id: dmId, userIds: [me, bobId] }),
+    ]);
+    context.prisma.user.findMany.mockResolvedValue([bob]);
+
+    const rooms = await chatResolver.Query.messageRooms({}, {}, context as never);
+
+    expect(context.prisma.messageRoom.findRaw).toHaveBeenCalledWith({
+      filter: { $and: [{ users: { $oid: me } }, { users: { $ne: null } }] },
+      options: { projection: { _id: 1 } },
+    });
+    expect(context.prisma.messageRoom.findMany).toHaveBeenCalledWith({
+      where: { id: { in: [dmId] } },
+      select: MESSAGE_ROOM_SELECT,
+    });
+    expect(rooms.map((r) => r._id)).toEqual([dmId]);
+  });
+
+  it('reads nothing more when the member has no readable rooms', async () => {
+    const context = createContext();
+    context.userId = me;
+    context.prisma.messageRoom.findRaw.mockResolvedValue([]);
+
+    await expect(chatResolver.Query.messageRooms({}, {}, context as never)).resolves.toEqual([]);
+    expect(context.prisma.messageRoom.findMany).not.toHaveBeenCalled();
+  });
+
   it('returns no rooms to a guest', async () => {
     const context = createContext();
     context.userId = null as never;
@@ -250,9 +352,10 @@ describe('chatResolver Prisma queries', () => {
       { messageRoomId: 'room-1' },
       context as never
     );
+    context.prisma.message.findUnique.mockResolvedValue({ messageRoomId: 'room-1' });
     const reactions = await chatResolver.Query.messageReactions(
       {},
-      { messageId: 'message-1' },
+      { messageId: MESSAGE_OID },
       context as never
     );
 
@@ -271,6 +374,59 @@ describe('chatResolver Prisma queries', () => {
       _id: 'reaction-1',
       messageId: 'message-1',
       emoji: '👍',
+    });
+  });
+
+  describe('messageReactions (#749)', () => {
+    it('returns nothing for a direct message the caller is not a member of', async () => {
+      const context = createContext();
+      context.prisma.message.findUnique.mockResolvedValue({ messageRoomId: 'room-1' });
+      context.prisma.messageRoom.findUnique.mockResolvedValue({
+        messageType: 'USER',
+        userIds: ['someone-else', 'another'],
+      });
+
+      await expect(
+        chatResolver.Query.messageReactions({}, { messageId: MESSAGE_OID }, context as never)
+      ).resolves.toEqual([]);
+      expect(context.prisma.reaction.findMany).not.toHaveBeenCalled();
+    });
+
+    it('returns nothing to a signed-out visitor for a direct message', async () => {
+      const context = createContext();
+      context.userId = null as never;
+      context.prisma.message.findUnique.mockResolvedValue({ messageRoomId: 'room-1' });
+      context.prisma.messageRoom.findUnique.mockResolvedValue({
+        messageType: 'USER',
+        userIds: ['user-1', 'user-2'],
+      });
+
+      await expect(
+        chatResolver.Query.messageReactions({}, { messageId: MESSAGE_OID }, context as never)
+      ).resolves.toEqual([]);
+    });
+
+    it("reads a post chat's reactions for anyone, as its messages are", async () => {
+      const context = createContext();
+      context.userId = null as never;
+      context.prisma.message.findUnique.mockResolvedValue({ messageRoomId: 'room-1' });
+      context.prisma.messageRoom.findUnique.mockResolvedValue({ messageType: 'POST', userIds: [] });
+      context.prisma.reaction.findMany.mockResolvedValue([]);
+
+      await chatResolver.Query.messageReactions({}, { messageId: MESSAGE_OID }, context as never);
+
+      expect(context.prisma.reaction.findMany).toHaveBeenCalled();
+    });
+
+    it('returns nothing for an invalid or unknown message id', async () => {
+      const context = createContext();
+      await expect(
+        chatResolver.Query.messageReactions({}, { messageId: 'not-an-id' }, context as never)
+      ).resolves.toEqual([]);
+      await expect(
+        chatResolver.Query.messageReactions({}, { messageId: MESSAGE_OID }, context as never)
+      ).resolves.toEqual([]);
+      expect(context.prisma.reaction.findMany).not.toHaveBeenCalled();
     });
   });
 

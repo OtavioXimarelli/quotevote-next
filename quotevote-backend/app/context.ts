@@ -17,6 +17,7 @@ import { pubsub as defaultPubsub } from './data/utils/pubsub';
 import { requireAuth } from './data/utils/requireAuth';
 import * as auth from './data/utils/authentication';
 import { toPublicUser, type PrismaUserRecord } from './data/utils/userPrismaMapper';
+import { enforceTermsAcceptance } from './data/utils/termsAcceptance';
 import type * as Common from './types/common';
 
 /**
@@ -53,6 +54,8 @@ async function loadUserFromToken(
         avatar: true,
         bio: true,
         isAdmin: true,
+        isModerator: true,
+        isInviteApprover: true,
         accountStatus: true,
         followingIds: true,
         followerIds: true,
@@ -66,15 +69,22 @@ async function loadUserFromToken(
   }
 }
 
+/** The sign-in token a WebSocket client sent in its connection params, without `Bearer `. */
+export function tokenFromConnectionParams(
+  connectionParams: Record<string, unknown> | undefined
+): string | undefined {
+  const rawToken =
+    connectionParams?.authToken ?? connectionParams?.authorization ?? connectionParams?.token;
+  return typeof rawToken === 'string' ? rawToken.replace(/^Bearer\s+/i, '') : undefined;
+}
+
 export async function createWsContext(
   connectionParams: Record<string, unknown> | undefined,
   options?: WsContextFactoryOptions
 ): Promise<WsGraphQLContext> {
   const prisma = options?.prisma ?? defaultPrisma;
   const pubsub = options?.pubsub ?? defaultPubsub;
-  const rawToken =
-    connectionParams?.authToken ?? connectionParams?.authorization ?? connectionParams?.token;
-  const token = typeof rawToken === 'string' ? rawToken.replace(/^Bearer\s+/i, '') : undefined;
+  const token = tokenFromConnectionParams(connectionParams);
   const user = token ? await loadUserFromToken(token, prisma) : null;
 
   return {
@@ -110,21 +120,27 @@ export async function createHttpContext(
   const pubsub = options?.pubsub ?? defaultPubsub;
 
   const token = req.headers.authorization?.split(' ')[1];
-  const user = token ? await loadUserFromToken(token, prisma) : null;
+  const tokenUser = token ? await loadUserFromToken(token, prisma) : null;
+  // A disabled account counts as signed out straight away, not only when its access
+  // token ends. Sign-in, renewal and live updates already refuse it (#748).
+  const user = tokenUser?.accountStatus === 'disabled' ? null : tokenUser;
 
   // Generate requestId from header or crypto
   const requestId = (req.headers['x-request-id'] as string | undefined) ?? crypto.randomUUID();
 
   // Gate every query the request carries (Apollo runs the URL one on GET, the body one on POST)
-  const queries = [
-    (req.body as { query?: unknown } | undefined)?.query,
-    req.query?.query,
-  ].filter((q) => q !== undefined);
+  const queries = [(req.body as { query?: unknown } | undefined)?.query, req.query?.query].filter(
+    (q) => q !== undefined
+  );
   if (!user && queries.some((q) => typeof q !== 'string' || requireAuth(q))) {
     throw new GraphQLError('Auth token not found in request', {
       extensions: { code: 'UNAUTHENTICATED' },
     });
   }
+
+  // From a material Terms change's effective date, a member who hasn't accepted it can
+  // only accept or check where they stand (#723).
+  await enforceTermsAcceptance(prisma, user?._id?.toString(), queries);
 
   return {
     prisma,

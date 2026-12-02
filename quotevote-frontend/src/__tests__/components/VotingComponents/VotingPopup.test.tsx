@@ -197,4 +197,39 @@ describe("VotingPopup", () => {
     buttons.forEach((button) => expect(button.tagName).toBe("BUTTON"));
     expect(screen.getByRole("group", { name: "Passage actions" })).toBeInTheDocument();
   });
+
+  describe("redesign", () => {
+    it("explains the outline under the responses, with Press on the popover", () => {
+      renderPopup();
+      openVoteMode();
+      expect(
+        screen.getByText("Your vote is outlined. Press it again to remove it.")
+      ).toBeInTheDocument();
+    });
+
+    it("shows only the actions in the phone sheet, and says Tap (#816)", () => {
+      renderPopup({ variant: "sheet" });
+      // The passage stays highlighted in the post, so the sheet doesn't repeat it.
+      expect(screen.queryByText(selectedText.text)).not.toBeInTheDocument();
+      expect(screen.queryByTestId("selection-sheet-passage")).not.toBeInTheDocument();
+      // No drag handle.
+      expect(screen.getByTestId("selection-popup").querySelector(".h-1.w-10")).toBeNull();
+      expect(screen.getByTestId("highlight-quote-button")).toBeInTheDocument();
+      openVoteMode();
+      expect(
+        screen.getByText("Your vote is outlined. Tap it again to remove it.")
+      ).toBeInTheDocument();
+    });
+
+    it("still quotes the selected passage from the phone sheet (#816)", () => {
+      const props = renderPopup({ variant: "sheet" });
+      fireEvent.click(screen.getByTestId("highlight-quote-button"));
+      expect(props.onQuote).toHaveBeenCalledWith(selectedText);
+    });
+
+    it("keeps the passage out of the desktop popover", () => {
+      renderPopup();
+      expect(screen.queryByText(selectedText.text)).not.toBeInTheDocument();
+    });
+  });
 });

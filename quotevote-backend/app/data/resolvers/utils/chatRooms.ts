@@ -4,6 +4,22 @@ import { isLive, unique, whenAny } from '~/data/resolvers/utils/batchLoad';
 
 type ChatRoomsPrisma = Pick<PrismaClient, 'user' | 'post' | 'message' | 'comment'>;
 
+type RoomIdsPrisma = Pick<PrismaClient, 'messageRoom'>;
+
+/**
+ * Ids of the rooms `userId` belongs to, leaving out rooms with an empty member. Before
+ * #713 the current API saved some first direct messages as `users: [sender, null]`.
+ * Prisma can't read a null in `userIds`, so loading one of those would fail the whole
+ * list; the switch checks list them for cleanup instead.
+ */
+export async function listRoomIdsForUser(prisma: RoomIdsPrisma, userId: string): Promise<string[]> {
+  const rows = (await prisma.messageRoom.findRaw({
+    filter: { $and: [{ users: { $oid: userId } }, { users: { $ne: null } }] },
+    options: { projection: { _id: 1 } },
+  })) as unknown as { _id?: { $oid?: unknown } }[];
+  return rows.map((row) => row._id?.$oid).filter((id): id is string => typeof id === 'string');
+}
+
 /**
  * Room columns safe to read from legacy rooms, which have no createdAt/updatedAt.
  * Reading the whole record fails on them.
@@ -54,6 +70,31 @@ const time = (value: Date | string | undefined): number =>
   value ? new Date(value).getTime() : Number.NEGATIVE_INFINITY;
 
 /** Newest message first, then most recent activity, as legacy sorts the chat list. */
+/** A room's newest message as the list shows it; nothing when it was deleted. */
+function toLastMessage(
+  row:
+    | {
+        userId: string;
+        userName: string | null;
+        text: string;
+        created: Date;
+        readBy: string[];
+        deleted: boolean | null;
+      }
+    | undefined,
+  usersById: Map<string, RoomUser>
+): Common.MessageRoomLastMessage | null {
+  if (!row || row.deleted === true) return null;
+  const sender = usersById.get(row.userId);
+  return {
+    text: row.text,
+    userId: row.userId,
+    userName: sender?.name || sender?.username || row.userName || null,
+    created: row.created,
+    readByOther: (row.readBy ?? []).some((id) => id !== row.userId),
+  };
+}
+
 export const byLatestMessage = (a: Common.MessageRoom, b: Common.MessageRoom): number =>
   time(b.lastMessageTime) - time(a.lastMessageTime) || time(b.lastActivity) - time(a.lastActivity);
 
@@ -104,6 +145,7 @@ export async function filterListedRooms(
  * - unreadMessages: live messages from others the viewer hasn't read
  * - lastMessageTime: the newest message, or the room's last activity
  * - postDetails: the room's post
+ * - lastMessage: the newest message with its sender's name, for the preview line
  */
 export async function loadRoomViews(
   prisma: ChatRoomsPrisma,
@@ -133,10 +175,34 @@ export async function loadRoomViews(
     }),
   ]);
 
+  // The newest message of each room, found by the times above: one query for all rooms.
+  const newest = latest.flatMap((row) =>
+    row._max.created ? [{ messageRoomId: row.messageRoomId, created: row._max.created }] : []
+  );
+  const lastRows = newest.length
+    ? await prisma.message.findMany({
+        where: { OR: newest },
+        select: {
+          messageRoomId: true,
+          userId: true,
+          userName: true,
+          text: true,
+          created: true,
+          readBy: true,
+          deleted: true,
+        },
+      })
+    : [];
+  const lastByRoom = new Map<string, (typeof lastRows)[number]>();
+  for (const row of lastRows) {
+    if (!lastByRoom.has(row.messageRoomId)) lastByRoom.set(row.messageRoomId, row);
+  }
+
   const postsById = new Map(posts.map((post) => [post.id, post]));
   const userIds = unique([
     ...rooms.map((room) => otherMember(room, viewerId)),
     ...posts.map((post) => post.userId),
+    ...lastRows.map((row) => row.userId),
   ]);
   const users = await whenAny(userIds, (ids) =>
     prisma.user.findMany({ where: { id: { in: ids } }, select: ROOM_USER_SELECT })
@@ -172,6 +238,7 @@ export async function loadRoomViews(
       avatar,
       unreadMessages: unreadByRoom.get(room.id) ?? 0,
       lastMessageTime: latestByRoom.get(room.id) ?? room.lastActivity ?? undefined,
+      lastMessage: toLastMessage(lastByRoom.get(room.id), usersById),
       postDetails: post
         ? {
             _id: post.id,

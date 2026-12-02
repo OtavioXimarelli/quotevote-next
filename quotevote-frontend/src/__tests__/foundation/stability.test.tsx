@@ -21,6 +21,15 @@ jest.mock('next/font/google', () => ({
     variable: '--font-sans',
     className: 'inter',
   })),
+  Plus_Jakarta_Sans: jest.fn(() => ({
+    variable: '--font-redesign',
+  })),
+  Montserrat: jest.fn(() => ({
+    variable: '--font-wordmark',
+  })),
+  Newsreader: jest.fn(() => ({
+    variable: '--font-quote',
+  })),
   Geist: jest.fn(() => ({
     variable: '--font-geist-sans',
   })),

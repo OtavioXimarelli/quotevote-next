@@ -33,6 +33,17 @@ export interface BuddySearchResult extends ChatParticipant {
 /**
  * Message structure for chat rooms, aligned with NEW_MESSAGE_SUBSCRIPTION
  */
+/** One member's read of a message (the API's ReadByDetailedEntry). */
+export interface ReadByDetailedEntry {
+    userId?: string | null
+    readAt?: string | null
+}
+
+/** Whether the other member has seen my latest direct message, and when (if known). */
+export interface SeenReceipt {
+    readAt: Date | null
+}
+
 export interface ChatMessage {
     /** Unique message identifier */
     _id: string
@@ -54,6 +65,8 @@ export interface ChatMessage {
     deleted?: boolean | null
     /** Mutation type (e.g., created/updated/deleted) */
     mutation_type?: string
+    /** Who read it and when; messages read before read times were kept have no entries */
+    readByDetailed?: Array<ReadByDetailedEntry | null> | null
     /** Additional backend fields */
     [key: string]: unknown
 }
@@ -64,7 +77,7 @@ export interface ChatMessage {
 export type ChatMessageHandler = (message: ChatMessage) => void | Promise<void>
 
 /**
- * Handler used when adding a buddy from search or roster UIs
+ * Handler used when adding a buddy from search or buddy UIs
  */
 export type AddBuddyHandler = (userId: string) => Promise<void>
 
@@ -91,6 +104,15 @@ export interface ChatRoom {
     lastActivity?: string | null
     /** Number of unread messages for current user */
     unreadMessages?: number | null
+    /** The newest message, for the list's preview line */
+    lastMessage?: {
+        text?: string | null
+        userId?: string | null
+        userName?: string | null
+        created?: string | null
+        /** Someone other than the sender has read it (✓✓) */
+        readByOther?: boolean | null
+    } | null
     /** Optional post details for POST rooms */
     postDetails?: {
         _id?: string
@@ -192,6 +214,8 @@ export interface StagedChatRoom {
   avatar: string | Record<string, unknown> | null;
   messageType: 'USER';
   users: string[];
+  /** The other member. Sent as `componentId`, since the room doesn't exist yet (#713). */
+  recipientId: string;
   username?: string;
 }
 
@@ -209,10 +233,10 @@ export interface PresenceIconProps {
 }
 
 /**
- * The tag (group) a discussion's post belongs to, shown on its card as #title (#531)
+ * The tag a discussion's post belongs to, shown on its card as #title (#531)
  */
 export interface ConversationTag {
-  groupId: string;
+  tagId: string;
   title: string;
 }
 
@@ -232,16 +256,40 @@ export interface ConversationSearchContext {
   tag?: ConversationTag | null;
 }
 
-/** Message text and authors per room, fetched only while searching */
+/** Message authors per room, fetched only while searching by @person */
 export interface ChatRoomSearchMessage {
   _id: string;
-  text?: string | null;
   userId?: string | null;
   user?: { _id: string; username?: string | null; name?: string | null } | null;
 }
 
 export interface GetChatRoomSearchData {
   messageRooms: Array<{ _id: string; messages?: ChatRoomSearchMessage[] | null } | null> | null;
+}
+
+/** One message matching a server-side search (#601) */
+export interface MessageSearchMatch {
+  _id: string;
+  messageRoomId: string;
+  created: string;
+  snippet: string;
+}
+
+export interface SearchMessagesData {
+  searchMessages: { results: MessageSearchMatch[]; nextCursor?: string | null } | null;
+}
+
+export interface MessageSearchState {
+  /** Matches loaded so far for the current text, newest first */
+  matches: MessageSearchMatch[];
+  /** The current text has no results yet: still typing, or the first page is loading */
+  pending: boolean;
+  hasMore: boolean;
+  loadingMore: boolean;
+  failed: boolean;
+  loadMoreFailed: boolean;
+  loadMore: () => Promise<void>;
+  retry: () => void;
 }
 
 export interface ChatSearchInputProps {

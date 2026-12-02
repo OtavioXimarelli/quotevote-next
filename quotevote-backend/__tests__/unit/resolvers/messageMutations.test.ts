@@ -1,4 +1,10 @@
+jest.mock('~/data/resolvers/utils/notifications', () => ({
+  addNotification: jest.fn().mockResolvedValue({}),
+  hasUnreadNotification: jest.fn().mockResolvedValue(false),
+}));
+
 import { chatResolver } from '~/data/resolvers/chatResolver';
+import { addNotification, hasUnreadNotification } from '~/data/resolvers/utils/notifications';
 import { MESSAGE_ROOM_SELECT } from '~/data/resolvers/utils/chatRooms';
 import { MESSAGE_RECORD_SELECT, REACTION_SELECT } from '~/data/resolvers/utils/commentsQuotes';
 import { RATE_LIMIT_COLLECTION, resetExpiryIndexState } from '~/data/utils/rateLimiter';
@@ -147,6 +153,69 @@ describe('createMessage', () => {
     });
   });
 
+  describe('message length (#797)', () => {
+    it('refuses a message over 2,000 characters, before writing anything', async () => {
+      const context = createContext();
+      context.prisma.messageRoom.findUnique.mockResolvedValue(room());
+
+      await expect(
+        send(context, { messageRoomId: dmId, text: 'x'.repeat(2001) })
+      ).rejects.toMatchObject({
+        message: 'Messages can be up to 2,000 characters.',
+        extensions: { code: 'BAD_USER_INPUT' },
+      });
+      expect(context.prisma.message.create).not.toHaveBeenCalled();
+    });
+
+    it('sends a message of exactly 2,000 characters', async () => {
+      const context = createContext();
+      context.prisma.messageRoom.findUnique.mockResolvedValue(room());
+      const text = 'x'.repeat(2000);
+      context.prisma.message.create.mockResolvedValue(record({ text }));
+
+      await expect(send(context, { messageRoomId: dmId, text })).resolves.toMatchObject({ text });
+    });
+
+    it('measures the text after trimming the spaces around it', async () => {
+      const context = createContext();
+      context.prisma.messageRoom.findUnique.mockResolvedValue(room());
+      const text = 'x'.repeat(2000);
+      context.prisma.message.create.mockResolvedValue(record({ text }));
+
+      await expect(
+        send(context, { messageRoomId: dmId, text: `  ${text}  ` })
+      ).resolves.toBeDefined();
+    });
+  });
+
+  describe('typing stops when a message is sent (#795)', () => {
+    it('tells the room the sender stopped typing', async () => {
+      const context = createContext();
+      context.prisma.messageRoom.findUnique.mockResolvedValue(room());
+      context.prisma.message.create.mockResolvedValue(record({ text: 'hi' }));
+      context.prisma.typing.deleteMany.mockResolvedValue({ count: 1 });
+
+      await send(context, { messageRoomId: dmId, text: 'hi' });
+
+      expect(context.pubsub.publish).toHaveBeenCalledWith(SUBSCRIPTION_EVENTS.TYPING_UPDATED, {
+        typing: { messageRoomId: dmId, userId: me, isTyping: false, timestamp: expect.any(Number) },
+      });
+    });
+
+    it('publishes nothing about typing when the sender was not typing', async () => {
+      const context = createContext();
+      context.prisma.messageRoom.findUnique.mockResolvedValue(room());
+      context.prisma.message.create.mockResolvedValue(record({ text: 'hi' }));
+
+      await send(context, { messageRoomId: dmId, text: 'hi' });
+
+      expect(context.pubsub.publish).not.toHaveBeenCalledWith(
+        SUBSCRIPTION_EVENTS.TYPING_UPDATED,
+        expect.anything()
+      );
+    });
+  });
+
   it("refuses a direct room the caller isn't in", async () => {
     const context = createContext();
     context.prisma.messageRoom.findUnique.mockResolvedValue(room({ userIds: [bobId, carolId] }));
@@ -196,6 +265,7 @@ describe('createMessage', () => {
 
     expect(context.prisma.messageRoom.findFirst).toHaveBeenCalledWith({
       where: { userIds: { hasEvery: [me, bobId] }, messageType: 'USER' },
+      orderBy: { id: 'asc' },
       select: MESSAGE_ROOM_SELECT,
     });
     expect(context.prisma.messageRoom.create).not.toHaveBeenCalled();
@@ -225,6 +295,85 @@ describe('createMessage', () => {
       data: { userIds: { push: me }, lastActivity: expect.any(Date) },
     });
     expect(message.type).toBe('POST');
+  });
+
+  describe("notifying the post's author", () => {
+    const authorId = carolId;
+    const sendInPostChat = (context: Context, text = 'Good point') => {
+      context.prisma.messageRoom.findUnique.mockResolvedValue(postRoom());
+      context.prisma.messageRoom.findFirst.mockResolvedValue(postRoom());
+      context.prisma.message.create.mockResolvedValue(record({ messageRoomId: postRoomId, text }));
+      return send(context, { messageRoomId: postRoomId, text });
+    };
+
+    beforeEach(() => {
+      jest
+        .mocked(addNotification)
+        .mockClear()
+        .mockResolvedValue({} as never);
+      jest.mocked(hasUnreadNotification).mockClear().mockResolvedValue(false);
+    });
+
+    it('notifies the author as COMMENTED', async () => {
+      const context = createContext();
+      context.prisma.post.findUnique.mockResolvedValue({ deleted: false, userId: authorId });
+
+      await sendInPostChat(context);
+
+      const notification = {
+        userId: authorId,
+        userIdBy: me,
+        notificationType: 'COMMENTED',
+        postId,
+      };
+      expect(hasUnreadNotification).toHaveBeenCalledWith(context.prisma, notification);
+      expect(addNotification).toHaveBeenCalledWith(context.prisma, {
+        ...notification,
+        label: 'Good point',
+      });
+    });
+
+    it("adds nothing while the last one from this member is still in the author's list", async () => {
+      const context = createContext();
+      context.prisma.post.findUnique.mockResolvedValue({ deleted: false, userId: authorId });
+      jest.mocked(hasUnreadNotification).mockResolvedValue(true);
+
+      await sendInPostChat(context);
+
+      expect(context.prisma.message.create).toHaveBeenCalled();
+      expect(addNotification).not.toHaveBeenCalled();
+    });
+
+    it('does not notify you in the chat of your own post', async () => {
+      const context = createContext();
+      context.prisma.post.findUnique.mockResolvedValue({ deleted: false, userId: me });
+
+      await sendInPostChat(context);
+
+      expect(addNotification).not.toHaveBeenCalled();
+    });
+
+    it('never notifies for a direct message', async () => {
+      const context = createContext();
+      context.prisma.messageRoom.findUnique.mockResolvedValue(room());
+      context.prisma.message.create.mockResolvedValue(record());
+
+      await send(context, { messageRoomId: dmId, text: 'hi' });
+
+      expect(hasUnreadNotification).not.toHaveBeenCalled();
+      expect(addNotification).not.toHaveBeenCalled();
+    });
+
+    it('still sends the message when the notification fails', async () => {
+      const context = createContext();
+      context.prisma.post.findUnique.mockResolvedValue({ deleted: false, userId: authorId });
+      jest.mocked(addNotification).mockRejectedValue(new Error('db down'));
+
+      const message = await sendInPostChat(context);
+
+      expect(message.text).toBe('Good point');
+      expect(context.pubsub.publish).toHaveBeenCalled();
+    });
   });
 
   it("keeps a deleted post's chat read-only", async () => {
@@ -299,13 +448,29 @@ describe('deleteMessage', () => {
     expect(context.prisma.message.updateMany).not.toHaveBeenCalled();
   });
 
-  it("refuses changes in a deleted post's chat", async () => {
+  it('lets the author delete their earlier message after the post is deleted (#664)', async () => {
     const context = createContext();
     context.prisma.message.findUnique.mockResolvedValue(record({ messageRoomId: postRoomId }));
     context.prisma.messageRoom.findUnique.mockResolvedValue(postRoom());
     context.prisma.post.findUnique.mockResolvedValue({ deleted: true });
 
-    await expect(remove(context)).rejects.toThrow("This post's chat is read-only");
+    await expect(remove(context)).resolves.toEqual({ _id: messageId });
+    expect(context.prisma.message.updateMany).toHaveBeenCalledWith({
+      where: { id: messageId },
+      data: { deleted: true },
+    });
+  });
+
+  it("still refuses someone else's message after the post is deleted", async () => {
+    const context = createContext();
+    context.prisma.message.findUnique.mockResolvedValue(
+      record({ messageRoomId: postRoomId, userId: bobId })
+    );
+    context.prisma.messageRoom.findUnique.mockResolvedValue(postRoom());
+    context.prisma.post.findUnique.mockResolvedValue({ deleted: true });
+
+    await expect(remove(context)).rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } });
+    expect(context.prisma.message.updateMany).not.toHaveBeenCalled();
   });
 
   it('treats missing, invalid and already deleted messages as not found', async () => {
@@ -352,6 +517,12 @@ describe('updateMessageReadBy', () => {
   const read = (context: Context) =>
     Mutation.updateMessageReadBy({}, { messageRoomId: dmId }, context as never);
 
+  /** The raw update sent to `collection`, among the commands the resolver sent. */
+  const rawUpdate = (context: ReturnType<typeof createContext>, collection: string): unknown =>
+    (context.prisma.$runCommandRaw.mock.calls as [{ update?: string }][])
+      .map(([command]) => command)
+      .find((command) => command.update === collection);
+
   it('marks messages from others as read, including legacy ones with no readBy', async () => {
     const context = createContext();
     context.prisma.messageRoom.findUnique.mockResolvedValue(room());
@@ -369,16 +540,48 @@ describe('updateMessageReadBy', () => {
       ['legacy', [me]],
       ['new', [me]],
     ]);
-    expect(context.prisma.message.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ['legacy', 'new'] } },
-      data: { readBy: { push: me } },
+    // Only messages that don't list the reader yet, including ones with no readBy (#792).
+    expect(rawUpdate(context, 'messages')).toEqual({
+      update: 'messages',
+      updates: [
+        {
+          q: { _id: { $in: [{ $oid: 'legacy' }, { $oid: 'new' }] }, readBy: { $ne: { $oid: me } } },
+          u: {
+            $push: {
+              readBy: { $oid: me },
+              readByDetailed: { userId: { $oid: me }, readAt: { $date: expect.any(String) } },
+            },
+            $currentDate: { updatedAt: true },
+          },
+          multi: true,
+        },
+      ],
     });
-    const command = context.prisma.$runCommandRaw.mock.calls[0][0] as {
-      update: string;
-      updates: { u: unknown }[];
-    };
-    expect(command.update).toBe('messagerooms');
+    const command = rawUpdate(context, 'messagerooms') as { updates: { u: unknown }[] };
     expect(JSON.stringify(command.updates[0].u)).toContain(`{"${me}":{"$oid":"new"}}`);
+  });
+
+  it('records when each message was read, next to who read it, keeping earlier entries', async () => {
+    const context = createContext();
+    context.prisma.messageRoom.findUnique.mockResolvedValue(room());
+    const earlier = { userId: bobId, readAt: new Date('2026-11-01T10:00:00Z') };
+    context.prisma.message.findMany.mockResolvedValue([
+      record({ id: 'new', userId: bobId, readByDetailed: [earlier] }),
+      record({ id: 'legacy', userId: bobId, readBy: undefined, readByDetailed: undefined }),
+    ]);
+    const before = Date.now();
+
+    const result = await read(context);
+
+    const command = rawUpdate(context, 'messages') as {
+      updates: { u: { $push: { readByDetailed: { readAt: { $date: string } } } } }[];
+    };
+    const readAt = new Date(command.updates[0].u.$push.readByDetailed.readAt.$date);
+    expect(readAt.getTime()).toBeGreaterThanOrEqual(before);
+    expect(result.map((m) => [m._id, m.readByDetailed])).toEqual([
+      ['new', [earlier, { userId: me, readAt }]],
+      ['legacy', [{ userId: me, readAt }]],
+    ]);
   });
 
   it('records the last message as seen when nothing is unread', async () => {
@@ -423,6 +626,15 @@ describe('message reactions', () => {
     );
     context.prisma.messageRoom.findUnique.mockResolvedValue(postRoom());
   };
+
+  it("refuses a reaction in a deleted post's chat", async () => {
+    const context = createContext();
+    withPostMessage(context);
+    context.prisma.post.findUnique.mockResolvedValue({ deleted: true });
+
+    await expect(react(context, '👍')).rejects.toThrow("This post's chat is read-only");
+    expect(context.prisma.reaction.create).not.toHaveBeenCalled();
+  });
 
   it('adds a reaction for the caller, ignoring any userId sent', async () => {
     const context = createContext();

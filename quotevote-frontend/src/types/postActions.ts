@@ -173,4 +173,3 @@ export interface DeleteQuoteData {
     _id: string
   }
 }
-

@@ -57,123 +57,29 @@ describe('Authentication Utils', () => {
   });
 
   describe('register', () => {
-    it('should return 400 if fields are missing', async () => {
-      req.body = { username: 'test' }; // missing password etc
-      await auth.register(req as Request, res as Response);
-      expect(status).toHaveBeenCalledWith(400);
-      expect(json).toHaveBeenCalledWith(
-        expect.objectContaining({ error_message: expect.stringMatching(/required/) })
-      );
-    });
+    const validRegistration = {
+      name: 'Test',
+      email: 'test@example.com',
+      username: 'testuser',
+      password: 'password123',
+    };
 
-    it('should return 400 if Terms version is missing or stale', async () => {
-      req.body = {
-        name: 'Test',
-        email: 'test@example.com',
-        username: 'testuser',
-        password: 'password123',
-      };
-      await auth.register(req as Request, res as Response);
-      expect(status).toHaveBeenCalledWith(400);
-      expect(json).toHaveBeenCalledWith(
-        expect.objectContaining({ error_message: expect.stringMatching(/Terms of Service/) })
-      );
+    it.each([
+      ['with the current Terms version', { acceptedTermsVersion: CURRENT_TERMS_VERSION }],
+      ['without a Terms version', {}],
+      ['with a stale Terms version', { acceptedTermsVersion: 'stale' }],
+      ['when asking for an active account', { status: 'active' }],
+    ])('refuses direct registration %s and creates nothing', (_label, extra) => {
+      req.body = { ...validRegistration, ...extra };
 
-      req.body.acceptedTermsVersion = 'stale';
-      await auth.register(req as Request, res as Response);
-      expect(status).toHaveBeenCalledWith(400);
-    });
+      auth.register(req as Request, res as Response);
 
-    it('should register a new user with nested TermsAcceptance', async () => {
-      (prisma.user.findFirst as jest.Mock).mockResolvedValue(null);
-      (prisma.user.create as jest.Mock).mockResolvedValue({
-        id: 'newId',
-        name: 'Test',
-        email: 'test@example.com',
-        username: 'testuser',
-      });
-
-      req.body = {
-        name: 'Test',
-        email: 'test@example.com',
-        username: 'testuser',
-        password: 'password123',
-        acceptedTermsVersion: CURRENT_TERMS_VERSION,
-      };
-
-      await auth.register(req as Request, res as Response);
-
-      expect(prisma.user.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            termsAcceptances: {
-              create: expect.objectContaining({
-                termsVersion: CURRENT_TERMS_VERSION,
-                source: 'direct_registration',
-              }),
-            },
-          }),
-        })
-      );
-      expect(res.status).toHaveBeenCalledWith(201);
-    });
-
-    it('should report username conflict when only username matches', async () => {
-      (prisma.user.findFirst as jest.Mock).mockResolvedValue({
-        id: 'existing',
-        username: 'testuser',
-        email: 'other@example.com',
-      });
-      req.body = {
-        name: 'Test',
-        email: 'test@example.com',
-        username: 'testuser',
-        password: 'password123',
-        acceptedTermsVersion: CURRENT_TERMS_VERSION,
-      };
-
-      await auth.register(req as Request, res as Response);
-
-      expect(res.status).toHaveBeenCalledWith(409);
+      expect(status).toHaveBeenCalledWith(403);
       expect(json).toHaveBeenCalledWith({
-        error_message: 'Username testuser already exists!',
+        error_message: expect.stringMatching(/invitation-only/),
       });
-    });
-
-    it('should report email conflict when only email matches', async () => {
-      (prisma.user.findFirst as jest.Mock).mockResolvedValue({
-        id: 'existing',
-        username: 'taken_user',
-        email: 'test@example.com',
-      });
-      req.body = {
-        name: 'Test',
-        email: 'test@example.com',
-        username: 'brand_new',
-        password: 'password123',
-        acceptedTermsVersion: CURRENT_TERMS_VERSION,
-      };
-
-      await auth.register(req as Request, res as Response);
-
-      expect(res.status).toHaveBeenCalledWith(409);
-      expect(json).toHaveBeenCalledWith({
-        error_message: 'Email already exists!',
-      });
-    });
-
-    it('should handle generic error during registration', async () => {
-      (prisma.user.findFirst as jest.Mock).mockResolvedValue(null);
-      (prisma.user.create as jest.Mock).mockRejectedValue(new Error('Unexpected'));
-      req.body = {
-        name: 'n',
-        email: 'e',
-        username: 'u',
-        password: 'p',
-        acceptedTermsVersion: CURRENT_TERMS_VERSION,
-      };
-      await auth.register(req as Request, res as Response);
-      expect(status).toHaveBeenCalledWith(500);
+      expect(prisma.user.findFirst).not.toHaveBeenCalled();
+      expect(prisma.user.create).not.toHaveBeenCalled();
     });
   });
 
@@ -187,10 +93,15 @@ describe('Authentication Utils', () => {
         realJwt.verify(token as string, secret as string)
       );
 
-      const token = auth.generateInviteSignupToken('507f1f77bcf86cd799439011');
+      const token = auth.generateInviteSignupToken(
+        '507f1f77bcf86cd799439011',
+        auth.ADMIN_INVITE_TTL_SECONDS,
+        { inviteId: '507f1f77bcf86cd799439022', email: 'invitee@example.com' }
+      );
       const payload = auth.verifyInviteSignupToken(token);
       expect(payload.userId).toBe('507f1f77bcf86cd799439011');
       expect(payload.type).toBe('invite_signup');
+      expect(payload.inviteId).toBe('507f1f77bcf86cd799439022');
     });
 
     it('rejects invite tokens in verifyToken (general session)', async () => {
@@ -202,10 +113,74 @@ describe('Authentication Utils', () => {
         realJwt.verify(token as string, secret as string)
       );
 
-      const inviteToken = auth.generateInviteSignupToken('507f1f77bcf86cd799439011');
+      const inviteToken = auth.generateInviteSignupToken(
+        '507f1f77bcf86cd799439011',
+        auth.ADMIN_INVITE_TTL_SECONDS,
+        { inviteId: '507f1f77bcf86cd799439022', email: 'invitee@example.com' }
+      );
       await expect(auth.verifyToken(inviteToken)).rejects.toThrow(
         /cannot be used in this endpoint/
       );
+    });
+
+    describe('member invite tokens (#672)', () => {
+      const realJwt = jest.requireActual('jsonwebtoken') as typeof jwt;
+      const userId = '507f1f77bcf86cd799439011';
+      const invite = { inviteId: '507f1f77bcf86cd799439022', email: 'friend@example.com' };
+
+      beforeEach(() => {
+        (jwt.sign as jest.Mock).mockImplementation((payload, secret, opts) =>
+          realJwt.sign(payload, secret as string, opts as jwt.SignOptions)
+        );
+        (jwt.verify as jest.Mock).mockImplementation((token, secret) =>
+          realJwt.verify(token as string, secret as string)
+        );
+      });
+
+      it('carries the invite and its recipient, and lasts 7 days', () => {
+        const token = auth.generateInviteSignupToken(
+          userId,
+          auth.MEMBER_INVITE_TTL_SECONDS,
+          invite
+        );
+        const payload = auth.verifyInviteSignupToken(token);
+
+        expect(payload).toMatchObject({
+          userId,
+          ...invite,
+          type: 'invite_signup',
+          purpose: 'completeSignup',
+        });
+        expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBe(7 * 24 * 60 * 60);
+      });
+
+      it('is refused as a session', async () => {
+        const token = auth.generateInviteSignupToken(
+          userId,
+          auth.MEMBER_INVITE_TTL_SECONDS,
+          invite
+        );
+        await expect(auth.verifyToken(token)).rejects.toThrow(/cannot be used in this endpoint/);
+      });
+
+      it('refuses a token with only one of the invite claims', () => {
+        const base = { userId, type: 'invite_signup', purpose: 'completeSignup' };
+        const noEmail = realJwt.sign({ ...base, inviteId: invite.inviteId }, 'test_secret');
+        const noInvite = realJwt.sign({ ...base, email: invite.email }, 'test_secret');
+
+        expect(() => auth.verifyInviteSignupToken(noEmail)).toThrow('Invalid invite signup token');
+        expect(() => auth.verifyInviteSignupToken(noInvite)).toThrow('Invalid invite signup token');
+      });
+
+      it('refuses a token with neither invite claim, as approvals were sent before #704', () => {
+        const base = { userId, type: 'invite_signup', purpose: 'completeSignup' };
+        const legacy = realJwt.sign(base, 'test_secret');
+        const bound = realJwt.sign({ ...base, ...invite }, 'test_secret');
+
+        expect(() => auth.verifyInviteSignupToken(legacy)).toThrow('Invalid invite signup token');
+        // The same token with the claims is accepted, so only the missing invite refuses it.
+        expect(auth.verifyInviteSignupToken(bound)).toMatchObject(invite);
+      });
     });
   });
 
@@ -265,6 +240,38 @@ describe('Authentication Utils', () => {
     });
   });
 
+  describe('login staff roles (#616)', () => {
+    it('sends the role flags with the user, but keeps them out of the token', async () => {
+      (prisma.user.findFirst as jest.Mock).mockResolvedValue({
+        id: 'mockId',
+        username: 'mod',
+        name: 'Mod',
+        email: 'mod@example.com',
+        password: 'hashed',
+        isAdmin: false,
+        isModerator: true,
+        isInviteApprover: false,
+        accountStatus: 'active',
+      });
+      req.body = { username: 'mod', password: 'password123' };
+
+      await auth.login(req as Request, res as Response);
+
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          user: expect.objectContaining({
+            admin: false,
+            isModerator: true,
+            isInviteApprover: false,
+          }),
+        })
+      );
+      const payload = (jwt.sign as jest.Mock).mock.calls[0][0];
+      expect(payload).not.toHaveProperty('isModerator');
+      expect(payload).not.toHaveProperty('isInviteApprover');
+    });
+  });
+
   describe('authenticate', () => {
     it('should return 400 if username missing', async () => {
       const req = { body: { password: 'pwd' } } as Request;
@@ -297,6 +304,74 @@ describe('Authentication Utils', () => {
           refreshToken: 'token',
         })
       );
+    });
+  });
+
+  describe('sign-in lookup matches legacy (capitals and spaces)', () => {
+    const account = {
+      id: 'mockId',
+      username: 'louis',
+      email: 'louis@example.com',
+      password: 'hashed',
+      isAdmin: false,
+      accountStatus: 'active',
+    };
+    const findFirst = () => prisma.user.findFirst as jest.Mock;
+    const lookedUp = () => findFirst().mock.calls.map((call) => call[0].where);
+
+    beforeEach(() => {
+      findFirst().mockReset();
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+    });
+
+    it('signs in with a capitalised username and a trailing space, as legacy does', async () => {
+      findFirst().mockResolvedValueOnce(null).mockResolvedValueOnce(account);
+      req.body = { username: 'Louis ', password: 'password123' };
+
+      await auth.login(req as Request, res as Response);
+
+      expect(lookedUp()).toEqual([{ username: 'Louis' }, { username: 'louis' }]);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ accessToken: 'token' }));
+    });
+
+    it('signs in with an email typed with capitals', async () => {
+      findFirst().mockResolvedValueOnce(null).mockResolvedValueOnce(account);
+      req.body = { username: ' Louis@Example.com', password: 'password123' };
+
+      await auth.login(req as Request, res as Response);
+
+      expect(lookedUp()).toEqual([{ email: 'Louis@Example.com' }, { email: 'louis@example.com' }]);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ accessToken: 'token' }));
+    });
+
+    it('keeps an exact match first, so a username saved with capitals still signs in', async () => {
+      findFirst().mockResolvedValueOnce({ ...account, username: 'Louis' });
+      req.body = { username: 'Louis', password: 'password123' };
+
+      await auth.login(req as Request, res as Response);
+
+      expect(lookedUp()).toEqual([{ username: 'Louis' }]);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ accessToken: 'token' }));
+    });
+
+    it('looks up once when the input is already lowercase', async () => {
+      findFirst().mockResolvedValueOnce(null);
+      req.body = { username: 'nobody', password: 'password123' };
+
+      await auth.login(req as Request, res as Response);
+
+      expect(lookedUp()).toEqual([{ username: 'nobody' }]);
+      expect(status).toHaveBeenCalledWith(401);
+    });
+
+    it('refuses a username that is not text, or only spaces, without a lookup', async () => {
+      for (const username of [{ $ne: null }, '   ']) {
+        req.body = { username, password: 'password123' };
+        await auth.login(req as Request, res as Response);
+      }
+
+      expect(findFirst()).not.toHaveBeenCalled();
+      expect(status).toHaveBeenCalledWith(401);
     });
   });
 
@@ -364,9 +439,13 @@ describe('Authentication Utils', () => {
   describe('generateRefreshToken', () => {
     it('should generate a refresh token', () => {
       const payload = { userId: '123', username: 'test', email: 'test@test.com' };
-      const token = auth.generateRefreshToken(payload);
+      const token = auth.generateRefreshToken(payload, 'stored-hash');
       expect(jwt.sign).toHaveBeenCalledWith(
-        expect.objectContaining({ userId: '123', type: 'refresh' }),
+        expect.objectContaining({
+          userId: '123',
+          type: 'refresh',
+          pwd: auth.passwordFingerprint('stored-hash'),
+        }),
         expect.any(String),
         expect.objectContaining({ expiresIn: '7d' })
       );
@@ -396,7 +475,11 @@ describe('Authentication Utils', () => {
   describe('refresh (continued)', () => {
     it('should refresh token successfully', async () => {
       req.body = { refreshToken: 'valid_refresh' };
-      (jwt.verify as jest.Mock).mockReturnValue({ userId: '123', type: 'refresh' });
+      (jwt.verify as jest.Mock).mockReturnValue({
+        userId: '123',
+        type: 'refresh',
+        pwd: auth.passwordFingerprint('stored-hash'),
+      });
 
       const mockUser = {
         id: '123',
@@ -404,6 +487,7 @@ describe('Authentication Utils', () => {
         email: 'test@test.com',
         isAdmin: false,
         accountStatus: 'active',
+        password: 'stored-hash',
       };
       (prisma.user.findUnique as jest.Mock).mockResolvedValue(mockUser);
 
@@ -415,6 +499,45 @@ describe('Authentication Utils', () => {
           refreshToken: 'valid_refresh',
         })
       );
+    });
+
+    it('refuses a refresh token issued before the password changed (#748)', async () => {
+      req.body = { refreshToken: 'old_refresh' };
+      (jwt.verify as jest.Mock).mockReturnValue({
+        userId: '123',
+        type: 'refresh',
+        pwd: auth.passwordFingerprint('old-hash'),
+      });
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+        id: '123',
+        username: 'test',
+        email: 'test@test.com',
+        isAdmin: false,
+        accountStatus: 'active',
+        password: 'new-hash',
+      });
+
+      await auth.refresh(req as Request, res as Response);
+
+      expect(status).toHaveBeenCalledWith(401);
+      expect(res.json).not.toHaveBeenCalledWith(expect.objectContaining({ accessToken: 'token' }));
+    });
+
+    it('refuses a refresh token without a password fingerprint (#748)', async () => {
+      req.body = { refreshToken: 'older_refresh' };
+      (jwt.verify as jest.Mock).mockReturnValue({ userId: '123', type: 'refresh' });
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+        id: '123',
+        username: 'test',
+        email: 'test@test.com',
+        isAdmin: false,
+        accountStatus: 'active',
+        password: 'stored-hash',
+      });
+
+      await auth.refresh(req as Request, res as Response);
+
+      expect(status).toHaveBeenCalledWith(401);
     });
 
     it('should return 401 for invalid token type', async () => {
@@ -490,40 +613,6 @@ describe('Authentication Utils', () => {
   });
 
   describe('Additional Coverage', () => {
-    it('should test toTitleCase edge cases', () => {
-      expect(auth.toTitleCase('')).toBe('');
-      expect(auth.toTitleCase('HELLO')).toBe('Hello');
-      expect(auth.toTitleCase(null as unknown as string)).toBe('');
-    });
-
-    it('should handle registration with status disabled', async () => {
-      (prisma.user.findFirst as jest.Mock).mockResolvedValue(null);
-      (prisma.user.create as jest.Mock).mockResolvedValue({
-        id: '1',
-        name: 'n',
-        email: 'e',
-        username: 'u',
-      });
-      await auth.register(
-        {
-          body: {
-            name: 'n',
-            email: 'e',
-            username: 'u',
-            password: 'p',
-            status: 'disabled',
-            acceptedTermsVersion: CURRENT_TERMS_VERSION,
-          },
-        } as Request,
-        res as Response
-      );
-      expect(prisma.user.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ accountStatus: 'disabled' }),
-        })
-      );
-    });
-
     it('should handle email username in addCreatorToUser', async () => {
       (prisma.user.findFirst as jest.Mock).mockResolvedValue({
         id: '123',
@@ -546,6 +635,8 @@ describe('Authentication Utils', () => {
           email: true,
           username: true,
           isAdmin: true,
+          isModerator: true,
+          isInviteApprover: true,
           accountStatus: true,
           name: true,
           avatar: true,
@@ -582,6 +673,8 @@ describe('Authentication Utils', () => {
           email: true,
           username: true,
           isAdmin: true,
+          isModerator: true,
+          isInviteApprover: true,
           accountStatus: true,
           name: true,
           avatar: true,

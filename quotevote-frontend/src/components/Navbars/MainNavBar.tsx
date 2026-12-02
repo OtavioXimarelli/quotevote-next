@@ -19,7 +19,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { DisplayAvatar } from '@/components/DisplayAvatar';
 import { NotificationMenu } from '@/components/Notifications/NotificationMenu';
 import ChatMenu from '@/components/Chat/ChatMenu';
-import { SubmitPost, SUBMIT_POST_DIALOG_CLASS } from '@/components/SubmitPost';
+import { SubmitPost, SUBMIT_POST_DIALOG_CLASS, SUBMIT_POST_OVERLAY_CLASS } from '@/components/SubmitPost';
 import { AdminIconButton } from '../CustomButtons/AdminIconButton';
 import { SettingsIconButton } from '../CustomButtons/SettingsIconButton';
 import type { MainNavBarProps } from '@/types/components';
@@ -123,7 +123,7 @@ export function MainNavBar({}: MainNavBarProps) {
               </Button>
               <Button
                 variant="outline"
-                onClick={() => router.push('/login')}
+                onClick={() => router.push('/auths/login')}
                 className="border-2 border-[#2AE6B2] text-[#0A2342] font-semibold px-6 py-2 hover:bg-[rgba(14,17,22,0.06)] hover:-translate-y-0.5 transition-all"
               >
                 Login
@@ -219,7 +219,7 @@ export function MainNavBar({}: MainNavBarProps) {
                 <Button
                   variant="outline"
                   onClick={() => {
-                    router.push('/login');
+                    router.push('/auths/login');
                     closeDrawer();
                   }}
                   className="w-full justify-start border-2 border-[#2AE6B2] text-[#0A2342] font-semibold hover:bg-[rgba(14,17,22,0.06)] transition-all"
@@ -333,7 +333,8 @@ export function MainNavBar({}: MainNavBarProps) {
 
       {/* Create Quote Dialog */}
       <Dialog open={submitDialogOpen} onOpenChange={setSubmitDialogOpen}>
-        <DialogContent className={SUBMIT_POST_DIALOG_CLASS} showCloseButton={false}>
+        <DialogContent className={SUBMIT_POST_DIALOG_CLASS}
+          overlayClassName={SUBMIT_POST_OVERLAY_CLASS} showCloseButton={false}>
           <DialogTitle className="sr-only">Create Quotes</DialogTitle>
           <SubmitPost setOpen={setSubmitDialogOpen} />
         </DialogContent>

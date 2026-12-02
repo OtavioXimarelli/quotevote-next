@@ -12,15 +12,18 @@
  * - Unread message badge
  * - Sorting by most recent activity
  * - #531: search by message text, @person and #tag; the tag chip in place of "Group"
+ * - #601: message text searched on the server, a page at a time
+ * - Rows: quote-mark tile for discussions, avatar + presence for chats, last message preview
  */
 
-import { render, screen, fireEvent, waitFor } from '@/__tests__/utils/test-utils'
-import ChatList from '@/components/Chat/ChatList'
+import { act, render, screen, fireEvent, waitFor } from '@/__tests__/utils/test-utils'
+import ChatList, { listTime, previewLine, tintFor } from '@/components/Chat/ChatList'
+import type { ChatRoom } from '@/types/chat'
 import { useAppStore } from '@/store'
-import { GET_BUDDY_LIST, GET_CHAT_ROOMS, GET_CHAT_ROOM_SEARCH_DATA } from '@/graphql/queries'
+import { GET_BUDDY_LIST, GET_CHAT_ROOMS, GET_CHAT_ROOM_SEARCH_DATA, SEARCH_MESSAGES } from '@/graphql/queries'
 
 // ─── Tags (the post's group) ───────────────────────────────────────────────
-const mockTags: Record<string, { groupId: string; title: string }> = {}
+const mockTags: Record<string, { tagId: string; title: string }> = {}
 jest.mock('@/hooks/useConversationTags', () => ({
   useConversationTags: () => mockTags,
 }))
@@ -30,6 +33,10 @@ const mockUseQuery = jest.fn()
 jest.mock('@apollo/client/react', () => ({
   ...jest.requireActual('@apollo/client/react'),
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
+}))
+
+jest.mock('@/hooks/useDebounce', () => ({
+  useDebounce: <T,>(value: T) => value,
 }))
 
 // ─── Zustand store mock ────────────────────────────────────────────────────
@@ -110,7 +117,7 @@ describe('ChatList', () => {
     mockUseAppStore.mockImplementation((selector: any) => {
       const state = {
         user: { data: { _id: 'user1' } },
-        chat: { selectedRoom: null },
+        chat: { selectedRoom: null, presenceMap: {} },
         setSelectedChatRoom: mockSetSelectedChatRoom,
       }
       return selector(state)
@@ -164,7 +171,101 @@ describe('ChatList', () => {
       expect(screen.getByText('Jane Doe')).toBeInTheDocument()
     })
     expect(screen.queryByText('DM')).not.toBeInTheDocument()
-    expect(screen.getByText('Direct message')).toBeInTheDocument()
+    expect(screen.queryByText('Direct message')).not.toBeInTheDocument()
+    expect(screen.getByText('No messages yet')).toBeInTheDocument()
+  })
+
+  // ── Rows ──────────────────────────────────────────────────────────────────
+
+  it('renders a chat row with avatar, presence dot, time and last message', async () => {
+    const lastMessageTime = new Date().toISOString()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    mockUseAppStore.mockImplementation((selector: any) =>
+      selector({
+        user: { data: { _id: 'user1' } },
+        chat: { selectedRoom: null, presenceMap: { user2: { status: 'away' } } },
+        setSelectedChatRoom: mockSetSelectedChatRoom,
+      })
+    )
+    mockUseQuery.mockReturnValue({
+      data: {
+        messageRooms: [
+          {
+            ...dmRoom,
+            lastMessageTime,
+            lastMessage: { text: 'See you there', userId: 'user2', userName: 'Jane Doe' },
+          },
+        ],
+      },
+      loading: false,
+      refetch: jest.fn(),
+    })
+
+    render(<ChatList filterType="chats" />)
+
+    const button = await screen.findByTestId('discussion-thread')
+    const row = button.closest('.qv-room')
+    expect(row).toHaveAttribute('data-kind', 'chat')
+    expect(row).not.toHaveAttribute('data-selected')
+    expect(row).not.toHaveAttribute('data-unread')
+    expect(row?.querySelector('.qv-presence-dot')).toHaveAttribute('data-status', 'away')
+    expect(row?.querySelector('.qv-room-tile')).toBeNull()
+    expect(screen.getByTestId('avatar')).toBeInTheDocument()
+    expect(screen.getByText(listTime(lastMessageTime))).toBeInTheDocument()
+    expect(screen.getByText('See you there')).toBeInTheDocument()
+  })
+
+  it.each([
+    [true, '✓✓ You: On my way'],
+    [false, '✓ You: On my way'],
+  ])('marks my own last message in a chat as read=%s', async (readByOther, expected) => {
+    mockUseQuery.mockReturnValue({
+      data: {
+        messageRooms: [
+          { ...dmRoom, lastMessage: { text: 'On my way', userId: 'user1', readByOther } },
+        ],
+      },
+      loading: false,
+      refetch: jest.fn(),
+    })
+
+    render(<ChatList filterType="chats" />)
+
+    expect(await screen.findByText(expected)).toBeInTheDocument()
+  })
+
+  it('renders a discussion row with a tinted quote tile and the last speaker', async () => {
+    mockUseQuery.mockReturnValue({
+      data: {
+        messageRooms: [
+          {
+            ...groupRoom,
+            lastMessage: { text: 'The money is there', userId: 'user3', userName: 'Lena Park' },
+          },
+        ],
+      },
+      loading: false,
+      refetch: jest.fn(),
+    })
+
+    render(<ChatList filterType="groups" />)
+
+    const button = await screen.findByTestId('discussion-thread')
+    const row = button.closest('.qv-room')
+    expect(row).toHaveAttribute('data-kind', 'discussion')
+    expect(row?.querySelector('.qv-room-tile')).toHaveAttribute(
+      'data-tint',
+      tintFor('room-group-1')
+    )
+    expect(row?.querySelector('.qv-presence-dot')).toBeNull()
+    expect(screen.queryByTestId('avatar')).not.toBeInTheDocument()
+    expect(screen.getByText('Lena: The money is there')).toBeInTheDocument()
+  })
+
+  it('shows the post text for a discussion with no messages yet', async () => {
+    render(<ChatList filterType="groups" />)
+
+    expect(await screen.findByText('Some post text here.')).toBeInTheDocument()
   })
 
   // ── Group filter ──────────────────────────────────────────────────────────
@@ -180,7 +281,7 @@ describe('ChatList', () => {
   })
 
   it('shows the post\'s tag instead of a generic Group label (#531)', async () => {
-    mockTags['post1'] = { groupId: 'g1', title: 'Climate' }
+    mockTags['post1'] = { tagId: 'g1', title: 'Climate' }
     render(<ChatList filterType="groups" />)
 
     const tag = await screen.findByTestId('discussion-tag')
@@ -200,7 +301,7 @@ describe('ChatList', () => {
   })
 
   it('filters the list by the tag when the tag is clicked, without opening the room (#531)', async () => {
-    mockTags['post1'] = { groupId: 'g1', title: 'Local News' }
+    mockTags['post1'] = { tagId: 'g1', title: 'Local News' }
     const onSearchChange = jest.fn()
     render(<ChatList filterType="groups" onSearchChange={onSearchChange} />)
 
@@ -247,8 +348,26 @@ describe('ChatList', () => {
 
   // ── #531: message text, @person, #tag ─────────────────────────────────────
 
+  const serverMessages = [
+    { _id: 'm1', messageRoomId: 'room-dm-1', created: '2026-11-01T10:00:00Z', snippet: 'Are you coming to the town hall on Thursday?' },
+    { _id: 'm3', messageRoomId: 'room-group-1', created: '2026-11-01T09:00:00Z', snippet: 'Vacancy data from the survey would help.' },
+  ]
+
   const withSearchData = (extra: Record<string, unknown> = {}) => {
-    mockUseQuery.mockImplementation((query) => {
+    mockUseQuery.mockImplementation((query, options) => {
+      if (query === SEARCH_MESSAGES) {
+        if (options?.skip) return { data: undefined, loading: false }
+        const text = String(options?.variables?.text).toLowerCase()
+        return {
+          data: {
+            searchMessages: {
+              results: serverMessages.filter((m) => m.snippet.toLowerCase().includes(text)),
+              nextCursor: null,
+            },
+          },
+          loading: false,
+        }
+      }
       if (query === GET_CHAT_ROOMS) {
         return { data: { messageRooms: [dmRoom, groupRoom] }, loading: false, refetch: jest.fn() }
       }
@@ -259,14 +378,14 @@ describe('ChatList', () => {
               {
                 _id: 'room-dm-1',
                 messages: [
-                  { _id: 'm1', text: 'Are you coming to the town hall on Thursday?', userId: 'user2', user: { _id: 'user2', username: 'janed', name: 'Jane Doe' } },
-                  { _id: 'm2', text: 'Yes, see you there.', userId: 'user1', user: { _id: 'user1', username: 'me', name: 'Me Myself' } },
+                  { _id: 'm1', userId: 'user2', user: { _id: 'user2', username: 'janed', name: 'Jane Doe' } },
+                  { _id: 'm2', userId: 'user1', user: { _id: 'user1', username: 'me', name: 'Me Myself' } },
                 ],
               },
               {
                 _id: 'room-group-1',
                 messages: [
-                  { _id: 'm3', text: 'Vacancy data from the survey would help.', userId: 'user3', user: { _id: 'user3', username: 'sam', name: 'Sam Rivera' } },
+                  { _id: 'm3', userId: 'user3', user: { _id: 'user3', username: 'sam', name: 'Sam Rivera' } },
                 ],
               },
             ],
@@ -315,7 +434,7 @@ describe('ChatList', () => {
   })
 
   it('finds discussions by #tag, from its first letters and in any case', async () => {
-    mockTags['post1'] = { groupId: 'g1', title: 'Climate' }
+    mockTags['post1'] = { tagId: 'g1', title: 'Climate' }
     const { rerender } = render(<ChatList filterType="groups" search="#clim" />)
     expect(await screen.findByText('Interesting Quote')).toBeInTheDocument()
 
@@ -327,7 +446,7 @@ describe('ChatList', () => {
   })
 
   it('combines terms: #tag and text must both match', async () => {
-    mockTags['post1'] = { groupId: 'g1', title: 'Climate' }
+    mockTags['post1'] = { tagId: 'g1', title: 'Climate' }
     withSearchData()
     const { rerender } = render(<ChatList filterType="groups" search="#climate vacancy" />)
     expect(await screen.findByText('Interesting Quote')).toBeInTheDocument()
@@ -341,12 +460,179 @@ describe('ChatList', () => {
     expect(await screen.findByText('Jane Doe')).toBeInTheDocument()
   })
 
-  it('only loads message text while searching', () => {
+  it('runs no message search or author query without a search', () => {
     render(<ChatList filterType="chats" />)
     expect(mockUseQuery).toHaveBeenCalledWith(
       GET_CHAT_ROOM_SEARCH_DATA,
       expect.objectContaining({ skip: true })
     )
+    expect(mockUseQuery).toHaveBeenCalledWith(
+      SEARCH_MESSAGES,
+      expect.objectContaining({ skip: true })
+    )
+  })
+
+  // ── #601: message text searched on the server ─────────────────────────────
+
+  const withServerSearch = (result: Record<string, unknown>) => {
+    mockUseQuery.mockImplementation((query, options) => {
+      if (query === GET_CHAT_ROOMS) {
+        return { data: { messageRooms: [dmRoom, groupRoom] }, loading: false, refetch: jest.fn() }
+      }
+      if (query === SEARCH_MESSAGES && !options?.skip) return { loading: false, ...result }
+      return { data: undefined, loading: false, refetch: jest.fn() }
+    })
+  }
+
+  const page = (results: typeof serverMessages, nextCursor: string | null = null) => ({
+    data: { searchMessages: { results, nextCursor } },
+  })
+
+  it('sends the text without @person or #tag terms to the server', () => {
+    withSearchData()
+    render(<ChatList filterType="chats" search="town hall @janed #news" />)
+    expect(mockUseQuery).toHaveBeenCalledWith(
+      SEARCH_MESSAGES,
+      expect.objectContaining({ skip: false, variables: expect.objectContaining({ text: 'town hall' }) })
+    )
+  })
+
+  it('does not load every message for a plain text search', () => {
+    withSearchData()
+    render(<ChatList filterType="chats" search="town hall" />)
+    expect(mockUseQuery).toHaveBeenCalledWith(
+      GET_CHAT_ROOM_SEARCH_DATA,
+      expect.objectContaining({ skip: true })
+    )
+  })
+
+  it('does not ask for message text just to find a person', () => {
+    const printed = JSON.stringify(GET_CHAT_ROOM_SEARCH_DATA)
+    expect(printed).toContain('"userId"')
+    expect(printed).not.toContain('"text"')
+  })
+
+  it('counts the other matches in a conversation', async () => {
+    withServerSearch(page([
+      serverMessages[0],
+      { ...serverMessages[0], _id: 'm5', snippet: 'town hall again' },
+      { ...serverMessages[0], _id: 'm6', snippet: 'another town hall' },
+    ].map((m) => ({ ...m, snippet: m.snippet.toLowerCase() }))))
+    render(<ChatList filterType="chats" search="town hall" />)
+
+    expect(await screen.findByTestId('chat-search-more-matches')).toHaveTextContent('+2 more matches')
+    expect(screen.getAllByTestId('chat-search-result')).toHaveLength(1)
+  })
+
+  it('shows searching, not "no match", until the server answers', () => {
+    withServerSearch({ data: undefined, loading: true })
+    render(<ChatList filterType="chats" search="town hall" />)
+
+    expect(screen.getByTestId('chat-search-pending')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-empty-search-state')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Searching messages')
+  })
+
+  it('keeps title matches on screen while messages are searched', () => {
+    withServerSearch({ data: undefined, loading: true })
+    render(<ChatList filterType="chats" search="jane" />)
+
+    expect(screen.getByText('Jane Doe')).toBeInTheDocument()
+    expect(screen.getByTestId('chat-search-pending')).toBeInTheDocument()
+  })
+
+  it('offers a retry when the search fails', () => {
+    const refetch = jest.fn()
+    withServerSearch({ data: undefined, error: new Error('boom'), refetch })
+    render(<ChatList filterType="chats" search="town hall" />)
+
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't search message text.")
+    expect(screen.queryByTestId('chat-empty-search-state')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(refetch).toHaveBeenCalled()
+  })
+
+  it('shows the empty state when the server finds nothing', async () => {
+    withServerSearch(page([]))
+    render(<ChatList filterType="chats" search="zzznomatch" />)
+    expect(await screen.findByTestId('chat-empty-search-state')).toBeInTheDocument()
+  })
+
+  it('loads the next page from the button, with the cursor', async () => {
+    const fetchMore = jest.fn().mockResolvedValue({})
+    withServerSearch({ ...page([serverMessages[0]], 'cursor-1'), fetchMore })
+    render(<ChatList filterType="chats" search="town hall" />)
+
+    fireEvent.click(screen.getByTestId('chat-search-load-more'))
+    await waitFor(() => expect(fetchMore).toHaveBeenCalledTimes(1))
+    expect(fetchMore.mock.calls[0][0].variables).toEqual(
+      expect.objectContaining({ text: 'town hall', cursor: 'cursor-1' })
+    )
+    await waitFor(() => expect(screen.getByTestId('chat-search-load-more')).toBeEnabled())
+  })
+
+  it('says so and offers a retry when the next page fails', async () => {
+    const fetchMore = jest.fn().mockRejectedValue(new Error('boom'))
+    withServerSearch({ ...page([serverMessages[0]], 'cursor-1'), fetchMore })
+    render(<ChatList filterType="chats" search="town hall" />)
+
+    fireEvent.click(screen.getByTestId('chat-search-load-more'))
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load more results.")
+    expect(screen.getByTestId('chat-search-load-more')).toHaveTextContent('Try again')
+  })
+
+  describe('loading on scroll', () => {
+    const RealObserver = global.IntersectionObserver
+    let notify: (isIntersecting: boolean) => void
+
+    beforeEach(() => {
+      global.IntersectionObserver = class {
+        constructor(callback: IntersectionObserverCallback) {
+          notify = (isIntersecting) =>
+            callback([{ isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+        }
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+        takeRecords() {
+          return []
+        }
+      } as unknown as typeof IntersectionObserver
+    })
+
+    afterEach(() => {
+      global.IntersectionObserver = RealObserver
+    })
+
+    it('loads the next page when the end of the list comes into view', async () => {
+      const fetchMore = jest.fn(() => new Promise(() => {}))
+      withServerSearch({ ...page([serverMessages[0]], 'cursor-1'), fetchMore })
+      render(<ChatList filterType="chats" search="town hall" />)
+
+      expect(fetchMore).not.toHaveBeenCalled()
+      await act(async () => notify(true))
+      expect(fetchMore).toHaveBeenCalled()
+    })
+
+    it('does not retry on its own after a page fails', async () => {
+      const fetchMore = jest.fn().mockRejectedValue(new Error('boom'))
+      withServerSearch({ ...page([serverMessages[0]], 'cursor-1'), fetchMore })
+      render(<ChatList filterType="chats" search="town hall" />)
+
+      await act(async () => notify(true))
+      await screen.findByRole('alert')
+      expect(fetchMore).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps looking when a page only has matches in the other tab', async () => {
+      const fetchMore = jest.fn(() => new Promise(() => {}))
+      withServerSearch({ ...page([serverMessages[1]], 'cursor-1'), fetchMore })
+      render(<ChatList filterType="chats" search="vacancy" />)
+
+      expect(screen.queryByTestId('chat-empty-search-state')).not.toBeInTheDocument()
+      await act(async () => notify(true))
+      expect(fetchMore).toHaveBeenCalled()
+    })
   })
 
   // ── Room selection ────────────────────────────────────────────────────────
@@ -379,7 +665,7 @@ describe('ChatList', () => {
     mockUseAppStore.mockImplementation((selector: any) => {
       const state = {
         user: { data: { _id: 'user1' } },
-        chat: { selectedRoom: 'room-dm-1' },
+        chat: { selectedRoom: 'room-dm-1', presenceMap: {} },
         setSelectedChatRoom: mockSetSelectedChatRoom,
       }
       return selector(state)
@@ -390,7 +676,7 @@ describe('ChatList', () => {
     await waitFor(() => {
       const roomButton = screen.getByTestId('discussion-thread')
       expect(roomButton).toHaveAttribute('aria-current', 'true')
-      expect(roomButton.parentElement?.className).toContain('border-[#2f7a4c]')
+      expect(roomButton.closest('.qv-room')).toHaveAttribute('data-selected', 'true')
     })
   })
 
@@ -409,6 +695,12 @@ describe('ChatList', () => {
     await waitFor(() => {
       expect(screen.getByText('5')).toBeInTheDocument()
     })
+    expect(screen.getByText('5')).toHaveTextContent('5 unread')
+    expect(screen.getByText('unread')).toHaveClass('sr-only')
+    expect(screen.getByTestId('discussion-thread').closest('.qv-room')).toHaveAttribute(
+      'data-unread',
+      'true'
+    )
   })
 
   it('renders "99+" badge when unread count exceeds 99', async () => {
@@ -511,5 +803,62 @@ describe('ChatList', () => {
       GET_CHAT_ROOMS,
       expect.objectContaining({ fetchPolicy: 'cache-and-network' })
     )
+  })
+
+  // ── Helpers ──────────────────────────────────────────────────────────────
+
+  describe('helpers', () => {
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    it('tintFor gives each discussion a steady tint from the set', () => {
+      const ids = ['a', 'b', 'c', 'room-group-1', 'another-room', 'x1y2z3']
+      ids.forEach((id) => {
+        expect(['blue', 'tan', 'purple']).toContain(tintFor(id))
+        expect(tintFor(id)).toBe(tintFor(id))
+      })
+      expect(new Set(['a', 'b', 'c'].map(tintFor)).size).toBe(3)
+    })
+
+    it('listTime shows the time today, then Yesterday, a weekday, then a date', () => {
+      jest.useFakeTimers()
+      jest.setSystemTime(new Date(2026, 10, 20, 15, 0))
+
+      expect(listTime(new Date(2026, 10, 20, 14, 44).toISOString())).toBe('2:44 PM')
+      expect(listTime(new Date(2026, 10, 19, 9, 0).toISOString())).toBe('Yesterday')
+      expect(listTime(new Date(2026, 10, 16, 9, 0).toISOString())).toBe('Mon')
+      expect(listTime(new Date(2026, 10, 3, 9, 0).toISOString())).toBe('Nov 3')
+      expect(listTime('not a date')).toBe('')
+    })
+
+    it('previewLine covers chats and discussions with and without a last message', () => {
+      const dm = dmRoom as ChatRoom
+      const discussion = groupRoom as ChatRoom
+
+      expect(previewLine(dm, 'user1')).toBe('No messages yet')
+      expect(previewLine({ ...dm, lastMessage: { text: 'Hi', userId: 'user2' } }, 'user1')).toBe('Hi')
+      expect(
+        previewLine({ ...dm, lastMessage: { text: 'Hi', userId: 'user1', readByOther: true } }, 'user1')
+      ).toBe('✓✓ You: Hi')
+      expect(previewLine({ ...dm, lastMessage: { text: 'Hi', userId: 'user1' } }, 'user1')).toBe(
+        '✓ You: Hi'
+      )
+
+      expect(previewLine(discussion, 'user1')).toBe('Some post text here.')
+      expect(previewLine({ ...discussion, postDetails: undefined }, 'user1')).toBe('Discussion')
+      expect(
+        previewLine(
+          { ...discussion, lastMessage: { text: 'Agreed', userId: 'user3', userName: 'Sam Rivera' } },
+          'user1'
+        )
+      ).toBe('Sam: Agreed')
+      expect(
+        previewLine({ ...discussion, lastMessage: { text: 'Agreed', userId: 'user3' } }, 'user1')
+      ).toBe('Agreed')
+      expect(
+        previewLine({ ...discussion, lastMessage: { text: 'Agreed', userId: 'user1' } }, 'user1')
+      ).toBe('You: Agreed')
+    })
   })
 })

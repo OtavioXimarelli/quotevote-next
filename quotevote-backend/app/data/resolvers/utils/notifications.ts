@@ -16,6 +16,7 @@ import type {
 } from '~/types/common';
 
 type NotificationsPrisma = Pick<PrismaClient, 'notification'>;
+type AddNotificationPrisma = Pick<PrismaClient, 'notification' | 'userBlock'>;
 
 /**
  * Fields read for a notification. Selected explicitly because legacy documents
@@ -50,15 +51,26 @@ export const toNotificationEntity = (record: NotificationRecord): Notification =
 });
 
 /** Post columns a notification links to; deleted posts are kept so the UI can say so. */
-export const NOTIFICATION_POST_SELECT = { id: true, url: true, deleted: true } as const;
+export const NOTIFICATION_POST_SELECT = {
+  id: true,
+  title: true,
+  url: true,
+  deleted: true,
+} as const;
 
 type NotificationRelationsPrisma = Pick<PrismaClient, 'user' | 'post'>;
 
 const toNotificationPost = (post: {
   id: string;
+  title: string | null;
   url: string | null;
   deleted: boolean;
-}): NotificationPost => ({ _id: post.id, url: post.url, deleted: post.deleted });
+}): NotificationPost => ({
+  _id: post.id,
+  title: post.title,
+  url: post.url,
+  deleted: post.deleted,
+});
 
 /**
  * Add who sent each notification and the post it points to, with two queries for
@@ -121,13 +133,41 @@ export interface AddNotificationInput {
 }
 
 /**
- * Create a notification and publish it via PubSub for real-time delivery.
+ * Whether `userIdBy` already has a notification of this type to `userId` on the post that's
+ * still in their list (status `new`, not cleared), so a run of messages in a busy discussion
+ * notifies the author once until they clear it.
+ */
+export const hasUnreadNotification = async (
+  prisma: NotificationsPrisma,
+  input: Pick<AddNotificationInput, 'userId' | 'userIdBy' | 'notificationType' | 'postId'>
+): Promise<boolean> => {
+  const existing = await prisma.notification.findFirst({
+    where: { ...input, status: 'new' },
+    select: { id: true },
+  });
+  return existing !== null;
+};
+
+/**
+ * Create a notification and publish it via PubSub for real-time delivery. Nothing is created
+ * while either member blocks the other (#749): a blocked member's votes, comments, quotes,
+ * follows and messages don't reach the member who blocked them. Returns null then.
  */
 export const addNotification = async (
-  prisma: NotificationsPrisma,
+  prisma: AddNotificationPrisma,
   input: AddNotificationInput
-): Promise<Notification> => {
+): Promise<Notification | null> => {
   const { userId, userIdBy, notificationType, label, postId } = input;
+  const blocked = await prisma.userBlock.findFirst({
+    where: {
+      OR: [
+        { blockerId: userId, blockedUserId: userIdBy },
+        { blockerId: userIdBy, blockedUserId: userId },
+      ],
+    },
+    select: { id: true },
+  });
+  if (blocked) return null;
 
   const record = await prisma.notification.create({
     data: {

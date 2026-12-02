@@ -14,13 +14,15 @@ import { getMainDefinition } from "@apollo/client/utilities";
 import { GraphQLWsLink } from "@apollo/client/link/subscriptions";
 import { createClient } from "graphql-ws";
 import { setSocketConnected } from "@/lib/apollo/socketStatus";
-import { map, Observable } from "rxjs";
+import { from as fromPromise, map, mergeMap, Observable, tap, throwError } from "rxjs";
 import { toast } from "sonner";
 import { env } from "@/config/env";
-import { getGraphqlWsServerUrl, areGraphqlSubscriptionsEnabled } from "@/lib/utils/getServerUrl";
 import { serializeObjectIds } from "@/lib/utils/objectIdSerializer";
-import { getToken, removeToken } from "@/lib/auth";
+import { SESSION_CHANGE_EVENT, getRefreshToken, getToken, removeToken } from "@/lib/auth";
+import { endSession } from "@/lib/auth/endSession";
+import { needsRenewal, renewSession } from "@/lib/auth/session";
 import { triggerAuthGate } from "@/lib/auth-gate";
+import { TERMS_ACCEPTANCE_REQUIRED, triggerTermsGate } from "@/lib/terms-gate";
 import { useAppStore } from "@/store/useAppStore";
 
 /**
@@ -56,13 +58,18 @@ function createHttpLink(): HttpLink {
  * @returns Configured auth link
  */
 function createAuthLink() {
-  return setContext((_, { headers }) => {
+  return setContext(async (_, { headers }) => {
     // Only access localStorage on the client side
     if (typeof window === "undefined") {
       return { headers };
     }
 
-    const token = getToken();
+    // A token that has expired or is about to is renewed first, so a member coming back
+    // to the tab after a while isn't refused (#804).
+    let token = getToken();
+    if (token && getRefreshToken() && needsRenewal(token)) {
+      token = (await renewSession()) ?? token;
+    }
     const authHeaders: Record<string, string> = { ...headers };
 
     if (token) {
@@ -90,11 +97,6 @@ function createWsLink(): GraphQLWsLink | null {
     return null;
   }
 
-  // Local and hosted backends both expose the GraphQL WebSocket transport.
-  if (!areGraphqlSubscriptionsEnabled()) {
-    return null;
-  }
-
   // Track retry attempts to prevent infinite loops
   let retryCount = 0;
   let retryResetTimeout: NodeJS.Timeout | null = null;
@@ -114,93 +116,109 @@ function createWsLink(): GraphQLWsLink | null {
     }
   };
 
-  return new GraphQLWsLink(
-    createClient({
-      url: getGraphqlWsServerUrl(),
-      connectionParams: () => {
-        const token = getToken();
-        const authToken = token
-          ? token.startsWith("Bearer ")
-            ? token
-            : `Bearer ${token}`
-          : undefined;
-        log("Connecting with auth token", authToken ? "present" : "missing");
-        return {
-          authToken,
-        };
-      },
-      retryAttempts: MAX_RETRY_ATTEMPTS,
-      shouldRetry: (errOrCloseEvent) => {
-        // Don't retry if we've exceeded max attempts
-        if (retryCount >= MAX_RETRY_ATTEMPTS) {
-          logError(`Max retry attempts (${MAX_RETRY_ATTEMPTS}) reached. Scheduling reset.`);
-          // Schedule a reset of retry count after RETRY_RESET_DELAY
-          if (retryResetTimeout) {
-            clearTimeout(retryResetTimeout);
-          }
-          retryResetTimeout = setTimeout(() => {
-            log("Resetting retry count after delay");
-            retryCount = 0;
-          }, RETRY_RESET_DELAY);
+  // The token this connection was opened with. The server signs a connection in once, so a
+  // new token (a renewal, signing in as someone else) or signing out reconnects (#793).
+  let connectedToken: string | null = null;
+
+  const client = createClient({
+    url: env.graphqlWsEndpoint,
+    connectionParams: () => {
+      const token = getToken();
+      connectedToken = token;
+      const authToken = token
+        ? token.startsWith("Bearer ")
+          ? token
+          : `Bearer ${token}`
+        : undefined;
+      log("Connecting with auth token", authToken ? "present" : "missing");
+      return {
+        authToken,
+      };
+    },
+    retryAttempts: MAX_RETRY_ATTEMPTS,
+    shouldRetry: (errOrCloseEvent) => {
+      // Don't retry if we've exceeded max attempts
+      if (retryCount >= MAX_RETRY_ATTEMPTS) {
+        logError(`Max retry attempts (${MAX_RETRY_ATTEMPTS}) reached. Scheduling reset.`);
+        // Schedule a reset of retry count after RETRY_RESET_DELAY
+        if (retryResetTimeout) {
+          clearTimeout(retryResetTimeout);
+        }
+        retryResetTimeout = setTimeout(() => {
+          log("Resetting retry count after delay");
+          retryCount = 0;
+        }, RETRY_RESET_DELAY);
+        return false;
+      }
+
+      // Clear any existing reset timeout since we're retrying
+      if (retryResetTimeout) {
+        clearTimeout(retryResetTimeout);
+        retryResetTimeout = null;
+      }
+
+      // Check for specific error codes that shouldn't be retried
+      if (errOrCloseEvent && typeof errOrCloseEvent === "object" && "code" in errOrCloseEvent) {
+        const code = errOrCloseEvent.code as number;
+        if (code === 1001 || code === 1002) {
+          // 1001: Going Away, 1002: Protocol Error - don't retry
+          logError(`Connection error code ${code} - not retrying`);
           return false;
         }
 
-        // Clear any existing reset timeout since we're retrying
+        // Check if connection was cleanly closed (code 1000)
+        if (code === 1000 && "wasClean" in errOrCloseEvent && errOrCloseEvent.wasClean) {
+          log("Connection cleanly closed - not retrying");
+          return false;
+        }
+      }
+
+      retryCount++;
+      log(`Retrying connection (attempt ${retryCount}/${MAX_RETRY_ATTEMPTS})`);
+      return true;
+    },
+    on: {
+      connected: () => {
+        setSocketConnected(true);
+      },
+      opened: () => {
+        log("WebSocket connection opened");
+        // Reset retry count on successful connection
+        retryCount = 0;
         if (retryResetTimeout) {
           clearTimeout(retryResetTimeout);
           retryResetTimeout = null;
         }
-
-        // Check for specific error codes that shouldn't be retried
-        if (errOrCloseEvent && typeof errOrCloseEvent === "object" && "code" in errOrCloseEvent) {
-          const code = errOrCloseEvent.code as number;
-          if (code === 1001 || code === 1002) {
-            // 1001: Going Away, 1002: Protocol Error - don't retry
-            logError(`Connection error code ${code} - not retrying`);
-            return false;
-          }
-
-          // Check if connection was cleanly closed (code 1000)
-          if (code === 1000 && "wasClean" in errOrCloseEvent && errOrCloseEvent.wasClean) {
-            log("Connection cleanly closed - not retrying");
-            return false;
-          }
+      },
+      closed: (event?: unknown) => {
+        setSocketConnected(false);
+        if (event && typeof event === "object" && "code" in event) {
+          const closeEvent = event as { code?: number; reason?: string; wasClean?: boolean };
+          log(
+            `WebSocket connection closed: code=${closeEvent.code}, reason=${closeEvent.reason || "none"}, wasClean=${closeEvent.wasClean}`
+          );
+        } else {
+          log("WebSocket connection closed");
         }
+      },
+      error: (error?: unknown) => {
+        logError("WebSocket connection error", error);
+      },
+    },
+  });
 
-        retryCount++;
-        log(`Retrying connection (attempt ${retryCount}/${MAX_RETRY_ATTEMPTS})`);
-        return true;
-      },
-      on: {
-        connected: () => {
-          setSocketConnected(true);
-        },
-        opened: () => {
-          log("WebSocket connection opened");
-          // Reset retry count on successful connection
-          retryCount = 0;
-          if (retryResetTimeout) {
-            clearTimeout(retryResetTimeout);
-            retryResetTimeout = null;
-          }
-        },
-        closed: (event?: unknown) => {
-          setSocketConnected(false);
-          if (event && typeof event === "object" && "code" in event) {
-            const closeEvent = event as { code?: number; reason?: string; wasClean?: boolean };
-            log(
-              `WebSocket connection closed: code=${closeEvent.code}, reason=${closeEvent.reason || "none"}, wasClean=${closeEvent.wasClean}`
-            );
-          } else {
-            log("WebSocket connection closed");
-          }
-        },
-        error: (error?: unknown) => {
-          logError("WebSocket connection error", error);
-        },
-      },
-    })
-  );
+  const reconnectIfTokenChanged = (): void => {
+    if (getToken() !== connectedToken) {
+      log("Sign-in changed, reconnecting");
+      client.terminate();
+    }
+  };
+  window.addEventListener(SESSION_CHANGE_EVENT, reconnectIfTokenChanged);
+  window.addEventListener("storage", (event) => {
+    if (event.key === "token" || event.key === null) reconnectIfTokenChanged();
+  });
+
+  return new GraphQLWsLink(client);
 }
 
 /**
@@ -209,28 +227,65 @@ function createWsLink(): GraphQLWsLink | null {
  * @returns Configured error link
  */
 function createErrorLink() {
-  return new ErrorLink(({ error, operation }) => {
+  return new ErrorLink(({ error, operation, forward }) => {
     if (CombinedGraphQLErrors.is(error)) {
       for (const err of error.errors) {
         const code = (err.extensions?.code as string) ?? "";
 
-        if (code === "UNAUTHENTICATED") {
-          if (typeof window !== "undefined") {
-            removeToken();
-            // Keep UI auth state in sync with the cleared token.
-            useAppStore.getState().logout();
+        // A material Terms change the member hasn't accepted yet (#723): ask them, once,
+        // instead of showing the refusal for every request on the page.
+        if (code === TERMS_ACCEPTANCE_REQUIRED) {
+          triggerTermsGate();
+          return undefined;
+        }
 
-            // Background queries (notifications, rooms, activities) must not
-            // pop the invite/login modal while the user still looks signed in.
-            // Interactive mutations still open the login gate.
-            const definition = getMainDefinition(operation.query);
-            const isMutation =
-              definition.kind === "OperationDefinition" && definition.operation === "mutation";
-            if (isMutation) {
-              triggerAuthGate({ view: "login" });
+        if (code === "UNAUTHENTICATED") {
+          if (typeof window === "undefined") return undefined;
+
+          // A refused session is renewed once and the request sent again (#804). If it
+          // can't be renewed, the session has really ended: say so and offer sign-in.
+          const context = operation.getContext();
+          if (getRefreshToken()) {
+            if (context.retriedAfterRenewal) {
+              endSession();
+              return undefined;
             }
+            operation.setContext({ retriedAfterRenewal: true });
+            return fromPromise(renewSession()).pipe(
+              mergeMap((renewed) => {
+                if (!renewed) {
+                  endSession();
+                  return throwError(() => error);
+                }
+                // The retry's errors don't come back through this link, so a session
+                // refused again is ended here.
+                return forward(operation).pipe(
+                  tap((result) => {
+                    const refusedAgain = result.errors?.some(
+                      (retryError) => retryError.extensions?.code === "UNAUTHENTICATED"
+                    );
+                    if (refusedAgain) endSession();
+                  })
+                );
+              })
+            );
           }
-          return;
+
+          // No session to renew (a guest, or a sign-in from before refresh tokens).
+          removeToken();
+          // Keep UI auth state in sync with the cleared token.
+          useAppStore.getState().logout();
+
+          // Background queries (notifications, rooms, activities) must not
+          // pop the invite/login modal while the user still looks signed in.
+          // Interactive mutations still open the login gate.
+          const definition = getMainDefinition(operation.query);
+          const isMutation =
+            definition.kind === "OperationDefinition" && definition.operation === "mutation";
+          if (isMutation) {
+            triggerAuthGate({ view: "login" });
+          }
+          return undefined;
         }
 
         if (typeof window !== "undefined") {
@@ -268,6 +323,7 @@ function createErrorLink() {
         console.error("[Unknown error]", operation.operationName, error);
       }
     }
+    return undefined;
   });
 }
 

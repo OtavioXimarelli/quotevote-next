@@ -9,8 +9,11 @@ import type { GraphQLContext, PostDetail, PostQueryArgs } from '~/types/graphql'
 import { attachPostDetail, attachPostRelations, updateTrending } from './utils/posts';
 import { addUserToPostRoom } from './utils/messages';
 import { logActivity } from './utils/activities';
-import { validateAddPostContent } from './utils/postInput';
+import { POST_TITLE_MAX_LENGTH, validateAddPostContent } from './utils/postInput';
 import { logger } from '~/data/utils/logger';
+import { hasRole, requireRole } from '~/data/utils/requireRole';
+import { recordStaffAction } from '~/data/utils/staffActions';
+import { slugify } from '~/data/utils/urlSlug';
 import type * as Common from '~/types/common';
 
 function requireUserId(context: GraphQLContext): string {
@@ -22,12 +25,23 @@ function requireUserId(context: GraphQLContext): string {
   return context.user._id.toString();
 }
 
-function requireAdmin(context: GraphQLContext): void {
-  if (context.user?.admin !== true) {
-    throw new GraphQLError('Admin access required', {
-      extensions: { code: 'FORBIDDEN' },
-    });
-  }
+/**
+ * Whether a staff member may remove someone else's post (#616): admins any post,
+ * moderators a post that was reported, unless its author is staff.
+ */
+async function mayRemoveOthersPost(
+  context: GraphQLContext,
+  post: { userId: string; reported: number | null; reportedBy: string[] }
+): Promise<boolean> {
+  if (hasRole(context.user, 'admin')) return true;
+  if (!hasRole(context.user, 'moderator')) return false;
+  if ((post.reported ?? 0) < 1 && post.reportedBy.length === 0) return false;
+
+  const author = await context.prisma.user.findUnique({
+    where: { id: post.userId },
+    select: { isAdmin: true, isModerator: true, isInviteApprover: true },
+  });
+  return !(author?.isAdmin || author?.isModerator || author?.isInviteApprover);
 }
 
 function assertActorMatches(actorId: string, userId: string, action: string): void {
@@ -46,7 +60,7 @@ function toggleUserOnList(list: string[], userId: string, remove?: boolean | nul
 }
 
 function buildPostUrl(tagUrl: string | null | undefined, title: string, postId: string): string {
-  const slug = title.replace(/ /g, '-').toLowerCase();
+  const slug = slugify(title, 'post');
   return `/post${tagUrl ?? ''}/${slug}/${postId}`;
 }
 
@@ -196,7 +210,32 @@ function matchesHashtagBoundary(title: string, text: string, tag: string): boole
   return pattern.test(title) || pattern.test(text);
 }
 
+/** A post as the field resolvers below receive it. */
+type PostParent = { reported?: number | null; reportedBy?: string[] | null };
+
+/**
+ * Who reported a post is for moderators and admins (#748). Anyone else sees only
+ * whether they reported it themselves, so reporters can't be singled out.
+ */
+function visibleReporters(post: PostParent, context: GraphQLContext): string[] {
+  const reporters = Array.isArray(post.reportedBy) ? post.reportedBy : [];
+  if (hasRole(context.user, 'moderator')) return reporters;
+  const viewerId = context.user?._id?.toString();
+  return viewerId && reporters.includes(viewerId) ? [viewerId] : [];
+}
+
+/** How many members reported a post. Older posts may only have one of the two fields. */
+function reportCount(post: PostParent): number {
+  const listed = Array.isArray(post.reportedBy) ? post.reportedBy.length : 0;
+  return Math.max(post.reported ?? 0, listed);
+}
+
 export const postsResolver = {
+  Post: {
+    reportedBy: (post: PostParent, _args: unknown, context: GraphQLContext): string[] =>
+      visibleReporters(post, context),
+    reportCount: (post: PostParent): number => reportCount(post),
+  },
   Query: {
     posts: async (
       _parent: unknown,
@@ -327,8 +366,13 @@ export const postsResolver = {
         });
       }
 
-      // Legacy addPost checks: body links, citation URL, attribution length.
+      // addPost checks: title and content length, body links, citation URL, attribution length.
       const title = post.title.trim();
+      if (title.length > POST_TITLE_MAX_LENGTH) {
+        throw new GraphQLError(`Title can be at most ${POST_TITLE_MAX_LENGTH} characters`, {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
       const { text, citationUrl, attribution } = validateAddPostContent({
         text: post.text,
         citationUrl: post.citationUrl,
@@ -354,6 +398,9 @@ export const postsResolver = {
           url: '',
           citationUrl,
           attribution,
+          // MongoDB leaves an unset list field absent. Write it so every new post has the array
+          // from the start (reportPost also tolerates posts that don't).
+          reportedBy: [],
           created: new Date(),
           pointTimestamp: new Date(),
         },
@@ -399,7 +446,6 @@ export const postsResolver = {
       context: GraphQLContext
     ): Promise<{ _id: string }> => {
       const userId = requireUserId(context);
-      const isAdmin = context.user?.admin === true;
 
       if (!isObjectId(args.postId)) {
         return { _id: args.postId };
@@ -407,13 +453,14 @@ export const postsResolver = {
 
       const existing = await context.prisma.post.findUnique({
         where: { id: args.postId },
-        select: { id: true, userId: true, deleted: true },
+        select: { id: true, userId: true, deleted: true, reported: true, reportedBy: true },
       });
       if (!existing) {
         return { _id: args.postId };
       }
 
-      if (existing.userId !== userId && !isAdmin) {
+      const isAuthor = existing.userId === userId;
+      if (!isAuthor && !(await mayRemoveOthersPost(context, existing))) {
         throw new GraphQLError('Not authorized to delete this post', {
           extensions: { code: 'FORBIDDEN' },
         });
@@ -425,6 +472,16 @@ export const postsResolver = {
           data: { deleted: true },
           select: { id: true },
         });
+        // Removing someone else's post is a staff decision. The author is the
+        // target, so the log shows whose post it was; the post id goes in the detail.
+        if (!isAuthor) {
+          await recordStaffAction(
+            context,
+            'content_removed',
+            existing.userId,
+            `post ${args.postId}`
+          );
+        }
       }
 
       return { _id: args.postId };
@@ -570,8 +627,7 @@ export const postsResolver = {
       args: { postId: string; featuredSlot?: number | null },
       context: GraphQLContext
     ): Promise<Common.Post> => {
-      requireUserId(context);
-      requireAdmin(context);
+      requireRole(context, 'admin');
 
       if (!args.postId || !isObjectId(args.postId)) {
         throw new GraphQLError('Invalid postId', {
@@ -698,16 +754,26 @@ export const postsResolver = {
         });
       }
 
-      // The NOT filter makes the update its own dedupe, so concurrent requests
-      // from the same user can't double count `reported`.
-      const { count } = await context.prisma.post.updateMany({
-        where: { id: args.postId, NOT: { reportedBy: { has: args.userId } } },
-        data: {
-          reportedBy: { push: args.userId },
-          reported: { increment: 1 },
-        },
-      });
-      if (count === 0) {
+      // One atomic MongoDB update does both the duplicate check and the write, so concurrent
+      // requests from the same user can't double count `reported`. Prisma's list filters cannot
+      // match a post whose `reportedBy` field is absent (posts made before `addPost` wrote `[]`,
+      // and legacy posts), which turned a valid report into "Post not found". MongoDB's `$ne`
+      // does match an absent field, and `$push` / `$inc` create absent fields, so this one
+      // update goes through a raw command. The collection name is the Post model's `@@map`.
+      const result = (await context.prisma.$runCommandRaw({
+        update: 'posts',
+        updates: [
+          {
+            q: { _id: { $oid: args.postId }, reportedBy: { $ne: args.userId } },
+            u: {
+              $push: { reportedBy: args.userId },
+              $inc: { reported: 1 },
+              $currentDate: { updatedAt: true },
+            },
+          },
+        ],
+      })) as { nModified?: number };
+      if (!result.nModified) {
         const latest = await context.prisma.post.findUnique({
           where: { id: args.postId },
           select: { reportedBy: true },

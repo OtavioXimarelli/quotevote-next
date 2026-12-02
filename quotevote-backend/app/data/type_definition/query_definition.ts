@@ -6,8 +6,8 @@ type Query {
   " Status of server "
   status: String
 
-  " Get Solid connection status "
-  solidConnectionStatus: SolidConnectionStatus!
+  " Where the signed-in member stands with the Terms of Service (#723) "
+  termsStatus: TermsStatus
 
   " This will give the public news feed "
   activities(offset: Int, limit: Int, searchKey: String, startDateRange: String, endDateRange: String, user_id: String, activityEvent: JSON): Activities
@@ -60,6 +60,9 @@ type Query {
   " Get user reports "
   getUserReports(userId: String!, status: String): [UserReport]
 
+  " Staff decisions, newest first (admin only) "
+  staffActions(limit: Int, offset: Int): [StaffAction]
+
   " Get users reported as bots (admin only) "
   getBotReportedUsers(sortBy: String, limit: Int): [User]
 
@@ -84,8 +87,11 @@ type Query {
   " Verify a limited-purpose invite signup token (not a session)"
   verifyInviteSignupToken(token: String!): JSON
   
-  " This will query user notifications"
-  notifications: [Notification]
+  " The signed-in user's notifications, unread and read, newest first (50 by default, at most 100) "
+  notifications(limit: Int): [Notification]
+
+  " Cleared notifications for the signed-in user (status deleted), newest first (#464)"
+  notificationHistory(limit: Int): [Notification]
 
   " This will query the message Reactions"
   messageReactions(messageId: String!): [Reaction]

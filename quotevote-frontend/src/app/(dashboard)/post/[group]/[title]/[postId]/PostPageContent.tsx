@@ -94,8 +94,14 @@ function PostLayout({ postId }: { postId: string }) {
     (open: boolean) => {
       setDiscussionOpen(open)
       setMobileDiscussionOpen(open && isPortraitMobile)
+      // The passage highlight marks what the open Discussion is about, so it goes when it closes (#773).
+      if (!open) {
+        setSelectedActionId(null)
+        setFocusedComment(null)
+        setLinkedPassage(null)
+      }
     },
-    [isPortraitMobile, setMobileDiscussionOpen],
+    [isPortraitMobile, setFocusedComment, setLinkedPassage, setMobileDiscussionOpen],
   )
 
   const handleActionSelect = useCallback(
@@ -186,7 +192,8 @@ function PostLayout({ postId }: { postId: string }) {
   }
 
   // Desktop, tablet and landscape phones: side by side with a draggable divider (#516).
-  const containerHeight = isLandscape ? 'h-[calc(100vh-80px)]' : 'h-[85vh]'
+  // The split fills the screen under the top bar (landscape phones included).
+  const containerHeight = 'h-[calc(100dvh-var(--app-header-h))]'
   return (
     <DiscussionSplitPane className={containerHeight} contentPane={quotePane}>
       {discussion}
@@ -324,13 +331,18 @@ function InteractionSection({
 
   return (
     <div className="flex flex-col h-full">
-      {!hideHeader && (
-        <div data-discussion-header className="flex items-center gap-2 px-4 py-3 border-b border-border/60 bg-card shrink-0">
-          <span className="text-sm font-semibold text-foreground/75">
-            Discussion · {postActions.length}
-          </span>
+      {/* The selected passage is highlighted in the post itself, so no summary card here (#773). */}
+      {!hideHeader ? (
+        <div className="font-redesign flex shrink-0 flex-col gap-3 px-4 pt-4 pb-2 lg:px-6 lg:pt-[22px]">
+          <h2
+            data-discussion-title
+            className="text-[22px]! leading-tight! font-extrabold! tracking-[-0.02em]! text-[var(--shell-ink)]"
+          >
+            Discussion{' '}
+            <span className="font-semibold text-[var(--shell-muted)]">· {postActions.length}</span>
+          </h2>
         </div>
-      )}
+      ) : null}
 
       {wsDisconnected && (
         <div className="flex items-center gap-2 px-4 py-2 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200/50 dark:border-amber-800/30 text-amber-700 dark:text-amber-400 text-xs">

@@ -11,7 +11,7 @@
 import { render, screen, fireEvent, waitFor } from '@/__tests__/utils/test-utils'
 import MessageBox from '@/components/Chat/MessageBox'
 import { useAppStore } from '@/store'
-import { GET_CHAT_ROOMS, GET_ROSTER } from '@/graphql/queries'
+import { GET_CHAT_ROOMS, GET_BUDDY_LIST } from '@/graphql/queries'
 import type { ChatRoom } from '@/types/chat'
 
 // Mock Zustand store
@@ -32,13 +32,19 @@ jest.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
 }))
 
-// Mock useRosterManagement
-jest.mock('@/hooks/useRosterManagement', () => ({
-  useRosterManagement: jest.fn(() => ({
-    blockBuddy: jest.fn().mockResolvedValue({}),
-    unblockBuddy: jest.fn().mockResolvedValue({}),
+// Mock useBuddyManagement
+jest.mock('@/hooks/useBuddyManagement', () => ({
+  useBuddyManagement: jest.fn(() => ({
     removeBuddy: jest.fn().mockResolvedValue({}),
   })),
+}))
+
+// Mock useUserBlock
+const mockBlock = jest.fn().mockResolvedValue(undefined)
+const mockUnblock = jest.fn().mockResolvedValue(undefined)
+const mockUseUserBlock = jest.fn()
+jest.mock('@/hooks/useUserBlock', () => ({
+  useUserBlock: (...args: unknown[]) => mockUseUserBlock(...args),
 }))
 
 // Mock child components
@@ -53,8 +59,14 @@ jest.mock('@/components/Chat/MessageItemList', () => ({
 
 jest.mock('@/components/Chat/MessageSend', () => ({
   __esModule: true,
-  default: ({ messageRoomId }: { messageRoomId?: string | null }) => (
-    <div data-testid="message-send">
+  default: ({
+    messageRoomId,
+    componentId,
+  }: {
+    messageRoomId?: string | null
+    componentId?: string | null
+  }) => (
+    <div data-testid="message-send" data-component-id={componentId ?? ''}>
       Message send for room: {messageRoomId || 'none'}
     </div>
   ),
@@ -112,26 +124,18 @@ const mockCurrentUser = {
 //   },
 // }
 
-// const mockRosterQuery = {
-//   request: {
-//     query: GET_ROSTER,
-//   },
-//   result: {
-//     data: {
-//       roster: {
-//         buddies: [],
-//         pendingRequests: [],
-//         blockedUsers: [],
-//       },
-//     },
-//   },
-// }
-
 describe('MessageBox', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockUseUserBlock.mockReturnValue({
+      blockedByMe: false,
+      blockedMe: false,
+      block: mockBlock,
+      unblock: mockUnblock,
+      loading: false,
+    })
 
-    // Mock useQuery to return rooms and roster data by default
+    // Mock useQuery to return rooms and buddy list data by default
     mockUseQuery.mockImplementation((query) => {
       if (query === GET_CHAT_ROOMS) {
         return {
@@ -141,21 +145,10 @@ describe('MessageBox', () => {
           refetch: jest.fn(),
         }
       }
-      if (query === GET_ROSTER) {
+      if (query === GET_BUDDY_LIST) {
         return {
           data: {
-            getRoster: [
-              {
-                _id: 'roster-1',
-                userId: 'user1',
-                buddyId: 'user2',
-                status: 'accepted',
-                buddy: {
-                  _id: 'user2',
-                  username: 'other-user',
-                },
-              },
-            ],
+            getBuddyList: [{ user: { _id: 'user2', username: 'other-user' }, presence: null }],
           },
           loading: false,
           error: undefined,
@@ -201,24 +194,75 @@ describe('MessageBox', () => {
     expect(screen.getByText('No room selected')).toBeInTheDocument()
   })
 
-  it('renders room header with correct title and avatar', async () => {
-    render(<MessageBox />)
+  it('renders the conversation header with title and presence subtitle, without an avatar', async () => {
+    const { container } = render(<MessageBox />)
 
     await waitFor(() => {
       expect(screen.getByText('Test Chat')).toBeInTheDocument()
     })
 
-    expect(screen.getByText('Direct Message')).toBeInTheDocument()
+    const header = container.querySelector('header.qv-convo-head')
+    expect(header).toBeInTheDocument()
+    expect(header).toContainElement(screen.getByText('Test Chat'))
+    // Not in the presence map yet, so the other person reads as offline
+    expect(screen.getByText('Offline · @other-user')).toBeInTheDocument()
+    expect(screen.queryByText('Direct Message')).not.toBeInTheDocument()
+    expect(screen.queryByText('Discussion')).not.toBeInTheDocument()
+    expect(header?.querySelector('img')).toBeNull()
   })
 
-  it('renders avatar as a profile link when DM buddy username is available', async () => {
+  it("shows the other person's live presence from the store", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    mockUseAppStore.mockImplementation((selector: any) =>
+      selector({
+        user: { data: mockCurrentUser },
+        chat: { selectedRoom: 'room1', buddyList: [], presenceMap: { user2: { status: 'dnd' } } },
+        setSelectedChatRoom: jest.fn(),
+        setChatOpen: jest.fn(),
+      })
+    )
+
     render(<MessageBox />)
 
-    const profileLink = await screen.findByRole('link', { name: 'Open other-user profile' })
-    expect(profileLink).toHaveAttribute('href', '/profile/other-user')
+    expect(await screen.findByText('Do Not Disturb · @other-user')).toBeInTheDocument()
   })
 
-  it('renders avatar as a profile link for staged room username', async () => {
+  it('links a DM to the buddy profile and closes chat on click', async () => {
+    const setChatOpen = jest.fn()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    mockUseAppStore.mockImplementation((selector: any) =>
+      selector({
+        user: { data: mockCurrentUser },
+        chat: { selectedRoom: 'room1', buddyList: [], presenceMap: {} },
+        setSelectedChatRoom: jest.fn(),
+        setChatOpen,
+      })
+    )
+
+    render(<MessageBox />)
+
+    const profileLink = await screen.findByRole('link', { name: "View other-user's profile" })
+    expect(profileLink).toHaveAttribute('href', '/profile/other-user')
+    expect(profileLink).toHaveTextContent('View profile')
+
+    fireEvent.click(profileLink)
+    expect(setChatOpen).toHaveBeenCalledWith(false)
+  })
+
+  it('has no profile link for a DM when the username is unknown', async () => {
+    mockUseQuery.mockImplementation((query) =>
+      query === GET_BUDDY_LIST
+        ? { data: { getBuddyList: [] }, loading: false }
+        : { data: { messageRooms: [mockRoom] }, loading: false, refetch: jest.fn() }
+    )
+
+    render(<MessageBox />)
+
+    expect(await screen.findByText('Offline')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /View .* profile/ })).not.toBeInTheDocument()
+  })
+
+  it('links to the profile for a staged room username', async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     mockUseAppStore.mockImplementation((selector: any) => {
       const state = {
@@ -230,6 +274,7 @@ describe('MessageBox', () => {
             avatar: null,
             messageType: 'USER',
             users: ['user1', 'user3'],
+            recipientId: 'user3',
             username: 'staged user',
           },
           buddyList: [],
@@ -244,11 +289,11 @@ describe('MessageBox', () => {
 
     render(<MessageBox />)
 
-    const profileLink = await screen.findByRole('link', { name: 'Open staged user profile' })
+    const profileLink = await screen.findByRole('link', { name: "View staged user's profile" })
     expect(profileLink).toHaveAttribute('href', '/profile/staged%20user')
   })
 
-  it('does not render avatar as profile link for non-user rooms', async () => {
+  it('shows a discussion subtitle and no profile link for non-user rooms', async () => {
     const groupRoom: ChatRoom = {
       _id: 'group-room-1',
       title: 'Group Chat',
@@ -263,7 +308,8 @@ describe('MessageBox', () => {
       expect(screen.getByText('Group Chat')).toBeInTheDocument()
     })
 
-    expect(screen.queryByRole('link', { name: /Open .* profile/ })).not.toBeInTheDocument()
+    expect(screen.getByText('3 people · discussion')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /View .* profile/ })).not.toBeInTheDocument()
   })
 
   it('renders back button and calls setSelectedChatRoom when clicked', async () => {
@@ -290,6 +336,45 @@ describe('MessageBox', () => {
     fireEvent.click(backButton)
 
     expect(setSelectedChatRoom).toHaveBeenCalledWith(null)
+  })
+
+  it('sends the first message of a staged room to the other member (#713)', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    mockUseAppStore.mockImplementation((selector: any) =>
+      selector({
+        user: { data: mockCurrentUser },
+        chat: {
+          selectedRoom: {
+            _id: null,
+            title: 'Staged DM',
+            avatar: null,
+            messageType: 'USER',
+            users: ['user1', 'user3'],
+            recipientId: 'user3',
+            username: 'staged user',
+          },
+          buddyList: [],
+          presenceMap: {},
+        },
+        setSelectedChatRoom: jest.fn(),
+        setChatOpen: jest.fn(),
+        setSnackbar: jest.fn(),
+      })
+    )
+
+    render(<MessageBox />)
+
+    const send = await screen.findByTestId('message-send')
+    expect(send).toHaveTextContent('Message send for room: none')
+    expect(send).toHaveAttribute('data-component-id', 'user3')
+  })
+
+  it('sends no componentId in an existing room', async () => {
+    render(<MessageBox />)
+
+    const send = await screen.findByTestId('message-send')
+    expect(send).not.toHaveTextContent('room: none')
+    expect(send).toHaveAttribute('data-component-id', '')
   })
 
   it('renders MessageItemList and MessageSend components when room is selected', async () => {
@@ -348,6 +433,7 @@ describe('MessageBox', () => {
     const link = await screen.findByTestId('discussion-view-post')
     expect(link).toHaveAttribute('href', '/post/qa/a-post-title/post1')
     expect(link).toHaveAccessibleName('View post: A post title')
+    expect(link).toHaveTextContent('View post')
 
     fireEvent.click(link)
     expect(setChatOpen).toHaveBeenCalledWith(false)
@@ -370,6 +456,35 @@ describe('MessageBox', () => {
     render(<MessageBox roomOverride={offSiteRoom} />)
     await screen.findByText('Off-site')
     expect(screen.queryByTestId('discussion-view-post')).not.toBeInTheDocument()
+    expect(screen.getByText('1 person · discussion')).toBeInTheDocument()
+  })
+
+  it('calls block for the other user when not blocked', async () => {
+    render(<MessageBox />)
+
+    fireEvent.click(await screen.findByLabelText('Chat settings'))
+    fireEvent.click(await screen.findByText('Block User'))
+
+    await waitFor(() => expect(mockBlock).toHaveBeenCalledTimes(1))
+    expect(mockUnblock).not.toHaveBeenCalled()
+    expect(mockUseUserBlock).toHaveBeenCalledWith('user2')
+  })
+
+  it('shows Unblock User and calls unblock when blocked by me', async () => {
+    mockUseUserBlock.mockReturnValue({
+      blockedByMe: true,
+      blockedMe: false,
+      block: mockBlock,
+      unblock: mockUnblock,
+      loading: false,
+    })
+    render(<MessageBox />)
+
+    fireEvent.click(await screen.findByLabelText('Chat settings'))
+    fireEvent.click(await screen.findByText('Unblock User'))
+
+    await waitFor(() => expect(mockUnblock).toHaveBeenCalledTimes(1))
+    expect(mockBlock).not.toHaveBeenCalled()
   })
 
   it('renders close chat button and calls setChatOpen(false) when clicked', async () => {

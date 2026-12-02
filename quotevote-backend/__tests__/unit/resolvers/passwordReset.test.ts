@@ -8,6 +8,7 @@ import * as jwt from 'jsonwebtoken';
 import { GraphQLError } from 'graphql';
 import { userResolver } from '~/data/resolvers/userResolver';
 import {
+  MEMBER_INVITE_TTL_SECONDS,
   PASSWORD_RESET_TOKEN_TTL_SECONDS,
   generateInviteSignupToken,
   generatePasswordResetToken,
@@ -58,7 +59,9 @@ function mockContext(ip = '203.0.113.7', trustProxy: number | false = false): Gr
         findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      userInvite: { findUnique: jest.fn().mockResolvedValue(null) },
     },
     req: { ip, app: { get: (name: string) => (name === 'trust proxy' ? trustProxy : undefined) } },
     user: undefined,
@@ -104,7 +107,10 @@ describe('password reset (#623)', () => {
     it('refuses expired, session and invite tokens', () => {
       const expired = generatePasswordResetToken(userId, OLD_HASH, -10);
       const session = jwt.sign({ userId, username: 'alice', email: 'a@b.c' }, SECRET);
-      const invite = generateInviteSignupToken(userId);
+      const invite = generateInviteSignupToken(userId, MEMBER_INVITE_TTL_SECONDS, {
+        inviteId: '507f1f77bcf86cd799439022',
+        email: 'a@b.c',
+      });
 
       expect(() => verifyPasswordResetToken(expired)).toThrow('Password reset link has expired');
       expect(() => verifyPasswordResetToken(session)).toThrow('Invalid password reset link');
@@ -245,7 +251,7 @@ describe('password reset (#623)', () => {
       return ctx;
     };
 
-    it("sets the token account's password, updating by id only", async () => {
+    it("sets the token account's password, only while the link's hash is current", async () => {
       const ctx = withUser();
       const token = generatePasswordResetToken(userId, OLD_HASH);
 
@@ -257,12 +263,53 @@ describe('password reset (#623)', () => {
         )
       ).resolves.toBe(true);
 
-      const update = (ctx.prisma.user.update as jest.Mock).mock.calls[0][0];
-      expect(update.where).toEqual({ id: userId });
+      const update = (ctx.prisma.user.updateMany as jest.Mock).mock.calls[0][0];
+      // The token decides the account, and the write needs the hash the link was issued for.
+      expect(update.where).toEqual({ id: userId, password: OLD_HASH });
       expect(Object.keys(update.data)).toEqual(['password']);
-      // Existing accounts have no createdAt, so nothing beyond the id is read back.
-      expect(update.select).toEqual({ id: true });
       expect(await bcrypt.compare(NEW_PASSWORD, update.data.password)).toBe(true);
+      expect(ctx.prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('lets only one of two requests with the same link through (#107)', async () => {
+      const ctx = withUser();
+      const token = generatePasswordResetToken(userId, OLD_HASH);
+      // Both requests read the old hash; whichever writes first changes it, so the other
+      // matches nothing. Which one that is depends on hashing time, so the test doesn't
+      // assume an order.
+      (ctx.prisma.user.updateMany as jest.Mock)
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+
+      const results = await Promise.allSettled([
+        userResolver.Mutation.updateUserPassword(null, { password: NEW_PASSWORD, token }, ctx),
+        userResolver.Mutation.updateUserPassword(null, { password: 'Otherpass456', token }, ctx),
+      ]);
+
+      const succeeded = results.filter((r) => r.status === 'fulfilled');
+      const refused = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      expect(succeeded).toEqual([{ status: 'fulfilled', value: true }]);
+      expect(refused).toHaveLength(1);
+      expect((refused[0].reason as GraphQLError).extensions.code).toBe('UNAUTHENTICATED');
+      // Both writes were conditional on the link's hash.
+      for (const [args] of (ctx.prisma.user.updateMany as jest.Mock).mock.calls) {
+        expect(args.where).toEqual({ id: userId, password: OLD_HASH });
+      }
+    });
+
+    it('matches an account without a password whether the field is null or unset', async () => {
+      const ctx = withUser({ ...activeUser, password: undefined });
+      const token = generatePasswordResetToken(userId, undefined);
+
+      await expect(
+        userResolver.Mutation.updateUserPassword(null, { password: NEW_PASSWORD, token }, ctx)
+      ).resolves.toBe(true);
+
+      const update = (ctx.prisma.user.updateMany as jest.Mock).mock.calls[0][0];
+      expect(update.where).toEqual({
+        id: userId,
+        OR: [{ password: null }, { password: { isSet: false } }],
+      });
     });
 
     it('works without the username argument', async () => {
@@ -283,7 +330,7 @@ describe('password reset (#623)', () => {
         userResolver.Mutation.updateUserPassword(null, { password: NEW_PASSWORD, token }, ctx),
         'UNAUTHENTICATED'
       );
-      expect(ctx.prisma.user.update).not.toHaveBeenCalled();
+      expect(ctx.prisma.user.updateMany).not.toHaveBeenCalled();
     });
 
     it('refuses a username that is not the token account', async () => {
@@ -298,7 +345,7 @@ describe('password reset (#623)', () => {
         ),
         'UNAUTHENTICATED'
       );
-      expect(ctx.prisma.user.update).not.toHaveBeenCalled();
+      expect(ctx.prisma.user.updateMany).not.toHaveBeenCalled();
     });
 
     it('refuses missing, expired, session and invite tokens', async () => {
@@ -306,7 +353,10 @@ describe('password reset (#623)', () => {
         undefined,
         generatePasswordResetToken(userId, OLD_HASH, -10),
         jwt.sign({ userId, username: 'alice', email: 'a@b.c' }, SECRET),
-        generateInviteSignupToken(userId),
+        generateInviteSignupToken(userId, MEMBER_INVITE_TTL_SECONDS, {
+          inviteId: '507f1f77bcf86cd799439022',
+          email: 'a@b.c',
+        }),
       ];
       for (const token of tokens) {
         const ctx = withUser();
@@ -314,7 +364,7 @@ describe('password reset (#623)', () => {
           userResolver.Mutation.updateUserPassword(null, { password: NEW_PASSWORD, token }, ctx),
           'UNAUTHENTICATED'
         );
-        expect(ctx.prisma.user.update).not.toHaveBeenCalled();
+        expect(ctx.prisma.user.updateMany).not.toHaveBeenCalled();
       }
     });
 
@@ -343,9 +393,14 @@ describe('password reset (#623)', () => {
   });
 
   describe('Query.verifyUserPasswordResetToken', () => {
-    const verify = (token: string, user: Record<string, unknown> | null = activeUser) => {
+    const verify = (
+      token: string,
+      user: Record<string, unknown> | null = activeUser,
+      invite: Record<string, unknown> | null = null
+    ) => {
       const ctx = mockContext();
       (ctx.prisma.user.findUnique as jest.Mock).mockResolvedValue(user);
+      (ctx.prisma.userInvite.findUnique as jest.Mock).mockResolvedValue(invite);
       return userResolver.Query.verifyUserPasswordResetToken(null, { token }, ctx);
     };
 
@@ -367,13 +422,46 @@ describe('password reset (#623)', () => {
     });
 
     it('accepts an invite link until the account is set up', async () => {
-      const invite = generateInviteSignupToken(userId);
+      const invite = generateInviteSignupToken(userId, MEMBER_INVITE_TTL_SECONDS, {
+        inviteId: '507f1f77bcf86cd799439022',
+        email: activeUser.email,
+      });
       const pending = { ...activeUser, password: null, status: 4 };
+      const open = {
+        email: activeUser.email,
+        status: 'pending',
+        expiresAt: new Date(Date.now() + 60_000),
+      };
 
-      await expect(verify(invite, pending)).resolves.toEqual(
+      await expect(verify(invite, pending, open)).resolves.toEqual(
         expect.objectContaining({ _id: userId })
       );
-      await expect(verify(invite, activeUser)).resolves.toBeNull();
+      await expect(verify(invite, activeUser, open)).resolves.toBeNull();
+    });
+
+    it('shows an invite link without an invite id as invalid (#704)', async () => {
+      const legacy = jwt.sign({ userId, type: 'invite_signup', purpose: 'completeSignup' }, SECRET);
+      const pending = { ...activeUser, password: null, status: 4 };
+
+      await expect(verify(legacy, pending)).resolves.toBeNull();
+    });
+
+    it('accepts a member invite link only while its invite is open (#672)', async () => {
+      const email = activeUser.email;
+      const token = generateInviteSignupToken(userId, MEMBER_INVITE_TTL_SECONDS, {
+        inviteId: '507f1f77bcf86cd799439022',
+        email,
+      });
+      const pending = { ...activeUser, password: null, status: 4 };
+      const open = { email, status: 'pending', expiresAt: new Date(Date.now() + 60_000) };
+
+      await expect(verify(token, pending, open)).resolves.toEqual(
+        expect.objectContaining({ _id: userId })
+      );
+      await expect(verify(token, pending, { ...open, status: 'accepted' })).resolves.toBeNull();
+      await expect(
+        verify(token, pending, { ...open, expiresAt: new Date(Date.now() - 60_000) })
+      ).resolves.toBeNull();
     });
 
     it('returns null for a session token, an expired link and garbage', async () => {

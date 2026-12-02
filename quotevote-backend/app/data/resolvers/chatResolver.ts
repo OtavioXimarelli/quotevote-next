@@ -1,6 +1,6 @@
 import { GraphQLError } from 'graphql';
 import type * as Common from '~/types/common';
-import { SUBSCRIPTION_EVENTS, type GraphQLContext } from '~/types/graphql';
+import { SUBSCRIPTION_EVENTS, type GraphQLContext, type TypingPayload } from '~/types/graphql';
 import type { MessageSearchResult } from '~/data/types/MessageSearch';
 import { attachMessageAuthors, getReadableMessageRoom } from './utils/messages';
 import { isLive } from '~/data/resolvers/utils/batchLoad';
@@ -8,6 +8,7 @@ import {
   MESSAGE_ROOM_SELECT,
   byLatestMessage,
   filterListedRooms,
+  listRoomIdsForUser,
   loadRoomViews,
 } from '~/data/resolvers/utils/chatRooms';
 import {
@@ -25,11 +26,12 @@ import {
   findRoom,
   forbidden,
   notFound,
+  notifyPostAuthorOfMessage,
   requireUserId,
   resolveRoomForMessage,
   validEmoji,
 } from '~/data/resolvers/utils/messageWrites';
-import { addUserToPostRoom } from '~/data/resolvers/utils/messages';
+import { addUserToPostRoom, findOldestRoom } from '~/data/resolvers/utils/messages';
 import { toMessageRoom } from '~/data/resolvers/utils/chatRooms';
 import { checkRateLimit } from '~/data/utils/rateLimiter';
 import { escapeRegExp, isObjectId } from '~/data/resolvers/utils/common';
@@ -51,6 +53,9 @@ import {
 } from '~/data/utils/userPrismaMapper';
 
 /** Messages per member per minute, as legacy allowed. */
+/** Longest chat message, in characters (#797). */
+export const MESSAGE_MAX_LENGTH = 2000;
+
 const MESSAGE_RATE_LIMIT = 10;
 const MESSAGE_RATE_WINDOW_MS = 60_000;
 
@@ -71,12 +76,13 @@ function visibleMessages(
   );
 }
 
-/** The message and its room, when the caller may change it. */
-async function loadWritableMessage(
-  context: GraphQLContext,
-  messageId: string,
-  userId: string
-): Promise<{ message: MessageRecord; room: NonNullable<Awaited<ReturnType<typeof findRoom>>> }> {
+type LoadedMessage = {
+  message: MessageRecord;
+  room: NonNullable<Awaited<ReturnType<typeof findRoom>>>;
+};
+
+/** A live message and its room. */
+async function loadMessage(context: GraphQLContext, messageId: string): Promise<LoadedMessage> {
   const message = isObjectId(messageId)
     ? await context.prisma.message.findUnique({
         where: { id: messageId },
@@ -85,8 +91,18 @@ async function loadWritableMessage(
     : null;
   const room = message ? await findRoom(context.prisma, message.messageRoomId) : null;
   if (!message || !room || !isLive(message)) throw notFound('Message not found');
-  await assertCanWrite(context.prisma, room, userId);
   return { message, room };
+}
+
+/** The message and its room, when the caller may write in that room. */
+async function loadWritableMessage(
+  context: GraphQLContext,
+  messageId: string,
+  userId: string
+): Promise<LoadedMessage> {
+  const loaded = await loadMessage(context, messageId);
+  await assertCanWrite(context.prisma, loaded.room, userId);
+  return loaded;
 }
 
 export const chatResolver = {
@@ -99,12 +115,10 @@ export const chatResolver = {
       if (!context.userId || !isObjectId(args.otherUserId)) return null;
       // Legacy direct rooms are marked by messageType, not isDirect (false on all of them).
       // Legacy also created the room here when missing; that belongs with createMessage (#633).
-      const room = await context.prisma.messageRoom.findFirst({
-        where: {
-          userIds: { hasEvery: [context.userId, args.otherUserId] },
-          messageType: 'USER',
-        },
-        select: MESSAGE_ROOM_SELECT,
+      // The oldest, as when a message is sent, if the pair ever got two (#791).
+      const room = await findOldestRoom(context.prisma, {
+        userIds: { hasEvery: [context.userId, args.otherUserId] },
+        messageType: 'USER',
       });
       if (!room) return null;
       const [view] = await loadRoomViews(context.prisma, [room], context.userId);
@@ -117,8 +131,10 @@ export const chatResolver = {
       context: GraphQLContext
     ): Promise<Common.MessageRoomView[]> => {
       if (!context.userId) return [];
+      const roomIds = await listRoomIdsForUser(context.prisma, context.userId);
+      if (roomIds.length === 0) return [];
       const rooms = await context.prisma.messageRoom.findMany({
-        where: { userIds: { has: context.userId } },
+        where: { id: { in: roomIds } },
         select: MESSAGE_ROOM_SELECT,
       });
       const listed = await filterListedRooms(context.prisma, rooms, context.userId);
@@ -152,6 +168,18 @@ export const chatResolver = {
       args: { messageId: string },
       context: GraphQLContext
     ): Promise<Common.Reaction[]> => {
+      // Only where the caller may read the message: a post's chat is public, a direct
+      // conversation needs membership (#749).
+      const message = isObjectId(args.messageId)
+        ? await context.prisma.message.findUnique({
+            where: { id: args.messageId },
+            select: { messageRoomId: true },
+          })
+        : null;
+      const room = message
+        ? await getReadableMessageRoom(context.prisma, message.messageRoomId, context.userId)
+        : null;
+      if (!room) return [];
       // Legacy reactions have no createdAt/updatedAt, so select the safe fields.
       const reactions = await context.prisma.reaction.findMany({
         where: { messageId: args.messageId },
@@ -264,6 +292,9 @@ export const chatResolver = {
       const userId = requireUserId(context);
       const text = args.message.text?.trim();
       if (!text) throw badInput('Message text is required');
+      if (text.length > MESSAGE_MAX_LENGTH) {
+        throw badInput('Messages can be up to 2,000 characters.');
+      }
       try {
         await checkRateLimit(
           context.prisma,
@@ -282,7 +313,7 @@ export const chatResolver = {
       const now = new Date();
       // updateMany and deleteMany don't read the record back; legacy rooms have
       // no createdAt, so `update` would fail on them.
-      await Promise.all([
+      const [stoppedTyping] = await Promise.all([
         context.prisma.typing.deleteMany({ where: { messageRoomId: room.id, userId } }),
         context.prisma.messageRoom.updateMany({
           where: { id: room.id },
@@ -308,6 +339,18 @@ export const chatResolver = {
       // Legacy marks new-message events with mutation_type 'CREATED'.
       const event = { ...message, mutation_type: 'CREATED' };
       await context.pubsub.publish(SUBSCRIPTION_EVENTS.MESSAGE_CREATED, { message: event });
+      // Sending ends typing: tell the room, so the indicator clears without waiting for
+      // its timeout (#795).
+      if (stoppedTyping.count > 0) {
+        const typing: TypingPayload = {
+          messageRoomId: room.id,
+          userId,
+          isTyping: false,
+          timestamp: now.getTime(),
+        };
+        await context.pubsub.publish(SUBSCRIPTION_EVENTS.TYPING_UPDATED, { typing });
+      }
+      await notifyPostAuthorOfMessage(context.prisma, room, userId, text);
       return event;
     },
 
@@ -317,7 +360,9 @@ export const chatResolver = {
       context: GraphQLContext
     ): Promise<{ _id: string }> => {
       const userId = requireUserId(context);
-      const { message, room } = await loadWritableMessage(context, args.messageId, userId);
+      // Not loadWritableMessage: a deleted post closes its chat to new messages, but authors
+      // can still delete what they wrote there (#576 D4, #664).
+      const { message, room } = await loadMessage(context, args.messageId);
       if (room.messageType !== 'POST') throw forbidden("Direct messages can't be deleted");
       if (message.userId !== userId) throw forbidden('Only the author can delete this message');
 
@@ -359,10 +404,35 @@ export const chatResolver = {
       const unread = messages.filter(
         (message) => message.userId !== userId && !(message.readBy ?? []).includes(userId)
       );
+      // When it was read goes next to who read it (`readByDetailed`, the legacy field), so a
+      // conversation can say "Seen" with the time. Earlier entries stay as they are.
+      const readAt = new Date();
       if (unread.length > 0) {
-        await context.prisma.message.updateMany({
-          where: { id: { in: unread.map((message) => message.id) } },
-          data: { readBy: { push: userId } },
+        // Only messages that don't list the reader yet, so several tabs marking the room read
+        // at once record them once (#792). Raw, because `$ne` also matches messages with no
+        // `readBy` at all, which is every message nobody has read yet; Prisma's list filters
+        // don't match a missing field.
+        await context.prisma.$runCommandRaw({
+          update: 'messages',
+          updates: [
+            {
+              q: {
+                _id: { $in: unread.map((message) => ({ $oid: message.id })) },
+                readBy: { $ne: { $oid: userId } },
+              },
+              u: {
+                $push: {
+                  readBy: { $oid: userId },
+                  readByDetailed: {
+                    userId: { $oid: userId },
+                    readAt: { $date: readAt.toISOString() },
+                  },
+                },
+                $currentDate: { updatedAt: true },
+              },
+              multi: true,
+            },
+          ],
         });
       }
 
@@ -397,10 +467,14 @@ export const chatResolver = {
         });
       }
 
-      return unread.map((message) => ({
-        ...toMessageEntity(message),
-        readBy: [...(message.readBy ?? []), userId],
-      }));
+      return unread.map((message) => {
+        const entity = toMessageEntity(message);
+        return {
+          ...entity,
+          readBy: [...(message.readBy ?? []), userId],
+          readByDetailed: [...(entity.readByDetailed ?? []), { userId, readAt }],
+        };
+      });
     },
 
     addMessageReaction: async (

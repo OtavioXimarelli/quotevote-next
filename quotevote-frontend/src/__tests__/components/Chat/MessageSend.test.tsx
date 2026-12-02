@@ -12,7 +12,7 @@
 import { render, screen, fireEvent, waitFor } from '@/__tests__/utils/test-utils'
 import MessageSend from '@/components/Chat/MessageSend'
 import { useAppStore } from '@/store'
-import { GET_ROSTER } from '@/graphql/queries'
+import { GET_USER_BLOCK_STATUS } from '@/graphql/queries'
 import { toast } from 'sonner'
 
 jest.mock('sonner', () => ({
@@ -106,11 +106,11 @@ describe('MessageSend', () => {
     mutationCallbacks = {}
     mockMutate.mockResolvedValue({ data: { createMessage: { _id: 'msg1', messageRoomId: 'room1' } } })
 
-    // Mock useQuery to return roster data by default
+    // Mock useQuery to return an unblocked status by default
     mockUseQuery.mockImplementation((query) => {
-      if (query === GET_ROSTER) {
+      if (query === GET_USER_BLOCK_STATUS) {
         return {
-          data: { getRoster: [] },
+          data: { userBlockStatus: { userId: 'user2', blockedByMe: false, blockedMe: false } },
           loading: false,
           error: undefined,
         }
@@ -202,6 +202,39 @@ describe('MessageSend', () => {
     expect(input).toHaveValue('')
   })
 
+  it('starts a direct room with the recipient, then selects it by its real id (#713)', async () => {
+    const setSelectedChatRoom = jest.fn()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    mockUseAppStore.mockImplementation((selector: any) =>
+      selector({
+        user: { data: mockCurrentUser },
+        chat: { selectedRoom: null },
+        setSnackbar: jest.fn(),
+        setChatSubmitting: jest.fn(),
+        setSelectedChatRoom,
+      })
+    )
+    mockMutate.mockResolvedValue({
+      data: { createMessage: { _id: 'msg1', messageRoomId: 'new-room' } },
+    })
+
+    render(<MessageSend messageRoomId={null} type="USER" componentId="user2" />)
+
+    fireEvent.change(screen.getByPlaceholderText('Type a message...'), {
+      target: { value: 'hello' },
+    })
+    fireEvent.click(screen.getByLabelText('Send message'))
+
+    await waitFor(() => expect(mockMutate).toHaveBeenCalled())
+    expect(mockMutate.mock.calls[0][0].variables.message).toMatchObject({
+      type: 'USER',
+      messageRoomId: null,
+      componentId: 'user2',
+      text: 'hello',
+    })
+    await waitFor(() => expect(setSelectedChatRoom).toHaveBeenCalledWith('new-room'))
+  })
+
   it('sends message when Enter key is pressed', async () => {
     const setChatSubmitting = jest.fn()
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -268,16 +301,16 @@ describe('MessageSend', () => {
   })
 
   it('disables input and shows blocked message when user is blocked', async () => {
-    // Mock useQuery to return blocked user via flat roster array
-    mockUseQuery.mockReturnValueOnce({
-      data: {
-        getRoster: [
-          { _id: 'r1', userId: 'user2', buddyId: 'user1', status: 'blocked', initiatedBy: 'user2' },
-        ],
-      },
-      loading: false,
-      error: undefined,
-    })
+    // Other user blocked the current user
+    mockUseQuery.mockImplementation((query) =>
+      query === GET_USER_BLOCK_STATUS
+        ? {
+            data: { userBlockStatus: { userId: 'user2', blockedByMe: false, blockedMe: true } },
+            loading: false,
+            error: undefined,
+          }
+        : { data: undefined, loading: false, error: undefined }
+    )
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     mockUseAppStore.mockImplementation((selector: any) => {
@@ -301,6 +334,28 @@ describe('MessageSend', () => {
     await waitFor(() => {
       const input = screen.getByPlaceholderText('You cannot send messages to this user')
       expect(input).toBeDisabled()
+    })
+  })
+
+  it('queries block status for the other user and disables input when blocked by me', async () => {
+    mockUseQuery.mockImplementation((query) =>
+      query === GET_USER_BLOCK_STATUS
+        ? {
+            data: { userBlockStatus: { userId: 'user2', blockedByMe: true, blockedMe: false } },
+            loading: false,
+            error: undefined,
+          }
+        : { data: undefined, loading: false, error: undefined }
+    )
+
+    render(<MessageSend messageRoomId="room1" type="USER" />)
+
+    expect(mockUseQuery).toHaveBeenCalledWith(
+      GET_USER_BLOCK_STATUS,
+      expect.objectContaining({ variables: { userId: 'user2' }, skip: false })
+    )
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText('You have blocked this user')).toBeDisabled()
     })
   })
 
@@ -375,6 +430,37 @@ describe('MessageSend', () => {
     fireEvent.keyDown(input, { key: 'Enter', shiftKey: false })
 
     expect(setChatSubmitting).not.toHaveBeenCalled()
+  })
+
+  describe('message length (#797)', () => {
+    it('caps the composer at 2,000 characters', () => {
+      render(<MessageSend messageRoomId="room1" type="USER" />)
+
+      expect(screen.getByPlaceholderText('Type a message...')).toHaveAttribute('maxLength', '2000')
+    })
+
+    it('shows the count only once a message gets close to the limit', () => {
+      render(<MessageSend messageRoomId="room1" type="USER" />)
+      const input = screen.getByPlaceholderText('Type a message...')
+
+      fireEvent.change(input, { target: { value: 'x'.repeat(1799) } })
+      expect(screen.queryByTestId('message-length-counter')).not.toBeInTheDocument()
+
+      fireEvent.change(input, { target: { value: 'x'.repeat(1850) } })
+      expect(screen.getByTestId('message-length-counter')).toHaveTextContent('1,850 / 2,000')
+    })
+
+    it('says the limit is reached at 2,000 characters', () => {
+      render(<MessageSend messageRoomId="room1" type="USER" />)
+
+      fireEvent.change(screen.getByPlaceholderText('Type a message...'), {
+        target: { value: 'x'.repeat(2000) },
+      })
+
+      expect(screen.getByTestId('message-length-counter')).toHaveTextContent(
+        '2,000 / 2,000 characters, the most a message can have'
+      )
+    })
   })
 })
 

@@ -1,22 +1,7 @@
 export const Mutation = `type Mutation {
 
-  " Start Solid connection authorization flow "
-  solidStartConnect(issuer: String!): SolidConnectResult
-
-  " Finish Solid connection authentication "
-  solidFinishConnect(code: String!, state: String!, redirectUri: String!): SolidConnectResult
-
-  " Disconnect from Solid pod "
-  solidDisconnect: Boolean
-
-  " Pull portable state from Solid pod "
-  solidPullPortableState: PortableState
-
-  " Push portable state to Solid pod "
-  solidPushPortableState(input: PortableStateInput!): Boolean
-
-  " Append activity event to Solid pod "
-  solidAppendActivityEvent(input: ActivityEventInput!): Boolean
+  " Accept the current Terms of Service; termsVersion must be the current version (#723) "
+  acceptTerms(termsVersion: String!): TermsStatus
 
   " Create a new post "
   addPost(post: PostInput!): Post
@@ -99,6 +84,15 @@ export const Mutation = `type Mutation {
   " Remove user notification "
   removeNotification(notificationId: String!): Notification
 
+  " Mark one of the signed-in user's notifications read; it stays listed "
+  markNotificationRead(notificationId: String!): Notification
+
+  " Mark all of the signed-in user's unread notifications read. Returns how many were marked. "
+  markAllNotificationsRead: Int!
+
+  " Soft-delete all active notifications for the signed-in user (#464). Returns how many were cleared."
+  clearAllNotifications: Int!
+
   " Add reaction to a chat message "
   addMessageReaction(reaction: ReactionInput!): Reaction
 
@@ -137,6 +131,9 @@ export const Mutation = `type Mutation {
 
   " Disable a user account (admin only) "
   disableUser(userId: String!): User
+
+  " Set a user's staff roles: admin, moderator, inviteApprover (admin only) "
+  setUserRoles(userId: String!, roles: [String!]!): User
 
   " Enable a user account (admin only) "
   enableUser(userId: String!): User

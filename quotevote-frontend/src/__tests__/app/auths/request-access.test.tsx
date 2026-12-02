@@ -3,6 +3,7 @@
  */
 
 import { renderToString } from "react-dom/server.node";
+import { GraphQLError } from "graphql";
 import { ApolloProvider } from "@apollo/client/react";
 import userEvent from "@testing-library/user-event";
 import { render, screen, waitFor, createMockApolloClient } from "../../utils/test-utils";
@@ -112,6 +113,32 @@ describe("RequestAccessPageContent", () => {
     });
   });
 
+  describe("When an invite to the address is still open (#691)", () => {
+    it("tells the person to check their inbox instead of confirming a request", async () => {
+      await submit([
+        duplicateCheck(),
+        {
+          request: {
+            query: REQUEST_USER_ACCESS_MUTATION,
+            variables: { requestUserAccessInput: { email: EMAIL } },
+          },
+          result: {
+            errors: [
+              new GraphQLError(
+                "An invite was already sent to this email. Check your inbox for the signup link.",
+                { extensions: { code: "BAD_USER_INPUT" } }
+              ),
+            ],
+          },
+        },
+      ]);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "An invite was already sent to this email. Check your inbox for the signup link."
+      );
+      expect(screen.queryByRole("heading", { name: "Request received" })).not.toBeInTheDocument();
+    });
+  });
+
   describe("After the request goes through", () => {
     it("confirms the request with next steps, without any plan content", async () => {
       await submit([duplicateCheck(), requestAccessOk()]);
@@ -124,8 +151,9 @@ describe("RequestAccessPageContent", () => {
         "/auths/login"
       );
       expect(screen.getByRole("link", { name: "Explore Quote.Vote" })).toHaveAttribute("href", "/");
-      expect(screen.queryByText(/plan/i)).not.toBeInTheDocument();
-      expect(screen.queryByRole("img", { name: /plan/i })).not.toBeInTheDocument();
+      // Not the old Personal Plan screen (#613)
+      expect(screen.queryByText(/personal plan/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/thank you for joining us/i)).not.toBeInTheDocument();
       expect(screen.queryByLabelText("Email address")).not.toBeInTheDocument();
     });
 

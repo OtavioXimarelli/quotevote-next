@@ -18,7 +18,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { DisplayAvatar } from '@/components/DisplayAvatar';
 import { NotificationMenu } from '@/components/Notifications/NotificationMenu';
 import ChatMenu from '@/components/Chat/ChatMenu';
-import { SubmitPost, SUBMIT_POST_DIALOG_CLASS } from '@/components/SubmitPost';
+import { SubmitPost, SUBMIT_POST_DIALOG_CLASS, SUBMIT_POST_OVERLAY_CLASS } from '@/components/SubmitPost';
 import { AdminIconButton } from '../CustomButtons/AdminIconButton';
 import { SettingsIconButton } from '../CustomButtons/SettingsIconButton';
 import type { SidebarProps, SidebarWrapperProps } from '@/types/components';
@@ -96,7 +96,7 @@ export function Sidebar({
       client.resetStore();
       logout();
     }
-    router.push('/login');
+    router.push('/auths/login');
   };
 
   // Check if route is active
@@ -162,10 +162,10 @@ export function Sidebar({
         </Link>
 
         <Link
-          href="/login"
+          href="/auths/login"
           className={cn(
             "flex items-center gap-2 px-3 py-2 text-sm text-foreground hover:bg-accent rounded-md transition-colors",
-            isActiveRoute('/login') && "bg-accent"
+            isActiveRoute('/auths/login') && "bg-accent"
           )}
           onClick={() => handleDrawerToggle(false)}
         >
@@ -296,7 +296,7 @@ export function Sidebar({
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  router.push('/login');
+                  router.push('/auths/login');
                 }}
               >
                 Login
@@ -355,7 +355,8 @@ export function Sidebar({
 
       {/* Create Quote Dialog */}
       <Dialog open={openCreateQuote} onOpenChange={setOpenCreateQuote}>
-        <DialogContent className={SUBMIT_POST_DIALOG_CLASS} showCloseButton={false}>
+        <DialogContent className={SUBMIT_POST_DIALOG_CLASS}
+          overlayClassName={SUBMIT_POST_OVERLAY_CLASS} showCloseButton={false}>
           <DialogTitle className="sr-only">Create Quotes</DialogTitle>
           <SubmitPost setOpen={setOpenCreateQuote} />
         </DialogContent>

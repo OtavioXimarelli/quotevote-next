@@ -1,7 +1,6 @@
 import * as bcrypt from 'bcryptjs';
 import { GraphQLError } from 'graphql';
-import { Prisma, ReportStatus } from '@prisma/client';
-import type { ReportReason, ReportSeverity } from '@prisma/client';
+import { Prisma, ReportReason, ReportSeverity, ReportStatus } from '@prisma/client';
 import { normalizeBio } from '../utils/bioValidation';
 import { toIsoDateString } from '~/data/utils/serializeDate';
 import {
@@ -12,6 +11,8 @@ import {
   verifyPasswordResetToken,
 } from '~/data/utils/authentication';
 import { checkRateLimit } from '~/data/utils/rateLimiter';
+import { validateAvatarQualities } from '~/data/utils/avatarQualities';
+import { isMemberInviteUsable } from '~/data/utils/memberInvite';
 import sendGridEmail, { SENDGRID_TEMPLATE_IDS } from '~/data/utils/send-grid-mail';
 import { logger } from '~/data/utils/logger';
 import {
@@ -20,9 +21,13 @@ import {
   type PrismaUserRecord,
 } from '~/data/utils/userPrismaMapper';
 import { uniqueArrayObjects } from '~/data/resolvers/utils/common';
-import { loadUserReputation } from '~/data/resolvers/utils/reputation';
+import { addNotification } from '~/data/resolvers/utils/notifications';
+import { calculateUserReputation, loadUserReputation } from '~/data/resolvers/utils/reputation';
+import { hasRole, requireRole } from '~/data/utils/requireRole';
+import { recordStaffAction } from '~/data/utils/staffActions';
 import type * as Common from '~/types/common';
 import type { FollowInfoEntry, GraphQLContext } from '~/types/graphql';
+import { findUsernameOwner, normalizeUsername } from '~/data/utils/usernames';
 
 /** Legacy invite codes: 1 = requested, 4 = approved (not yet signed up). */
 const UNFINISHED_INVITE_STATUSES = new Set([1, 4]);
@@ -39,6 +44,7 @@ const SEARCH_USER_LIMIT = 10;
 const FOLLOW_INFO_USER_SELECT = {
   id: true,
   username: true,
+  name: true,
   avatar: true,
   followingIds: true,
   followerIds: true,
@@ -56,6 +62,44 @@ function isDisabled(user: { accountStatus?: string | null }): boolean {
 
 function isReportStatus(value: string): value is ReportStatus {
   return (Object.values(ReportStatus) as string[]).includes(value);
+}
+
+function isReportReason(value: string): value is ReportReason {
+  return (Object.values(ReportReason) as string[]).includes(value);
+}
+
+function isReportSeverity(value: string): value is ReportSeverity {
+  return (Object.values(ReportSeverity) as string[]).includes(value);
+}
+
+const ADMIN_USER_STATUS_SELECT = {
+  ...PUBLIC_USER_SELECT,
+  accountStatus: true,
+  isAdmin: true,
+} as const satisfies Prisma.UserSelect;
+
+/** The roles a disable or enable target holds (#616). */
+const STAFF_TARGET_SELECT = {
+  id: true,
+  isAdmin: true,
+  isModerator: true,
+  isInviteApprover: true,
+} as const satisfies Prisma.UserSelect;
+
+/**
+ * Moderators act on members only: disabling or enabling another staff account
+ * is for admins (#616).
+ */
+function refuseStaffTargetForModerator(
+  context: GraphQLContext,
+  target: { isAdmin: boolean; isModerator: boolean; isInviteApprover: boolean }
+): void {
+  if (hasRole(context.user, 'admin')) return;
+  if (target.isAdmin || target.isModerator || target.isInviteApprover) {
+    throw new GraphQLError('Only admins can disable or enable staff accounts', {
+      extensions: { code: 'FORBIDDEN' },
+    });
+  }
 }
 
 type UserReportResult = {
@@ -92,12 +136,65 @@ const RESET_EMAIL_LIMIT_PER_EMAIL = 3;
 const RESET_EMAIL_LIMIT_PER_IP = 10;
 const RESET_EMAIL_WINDOW_MS = 60 * 60 * 1000;
 
+/** Avatar saves allowed per member per hour (#705). The editor saves once per visit. */
+const AVATAR_SAVES_PER_HOUR = 30;
+const HOUR_IN_MS = 60 * 60 * 1000;
+
 /** Same rule as the reset page: 8+ characters with upper, lower and a digit. */
 const PASSWORD_MIN_LENGTH = 8;
 const PASSWORD_MAX_LENGTH = 128;
 const PASSWORD_PATTERN = /(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/;
 
 const INVALID_RESET_LINK = 'This password reset link is invalid or has already been used.';
+
+/** Same limit the address checks use elsewhere. */
+const MAX_EMAIL_LENGTH = 254;
+
+/** Wrong current passwords allowed per member per hour before changes pause (#748). */
+const CURRENT_PASSWORD_CHECKS_PER_HOUR = 10;
+
+/**
+ * Refuses the change unless `currentPassword` matches the stored hash. Attempts are
+ * limited per member, so a stolen session can't guess the password here.
+ */
+async function confirmCurrentPassword(
+  context: GraphQLContext,
+  userId: string,
+  storedHash: string | null | undefined,
+  currentPassword: string | null | undefined
+): Promise<void> {
+  if (!currentPassword) {
+    throw new GraphQLError('Enter your current password to change your email or password', {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+  await enforceRateLimit(
+    context.prisma,
+    `user:${userId}`,
+    'confirmCurrentPassword',
+    CURRENT_PASSWORD_CHECKS_PER_HOUR,
+    HOUR_IN_MS
+  );
+  if (!storedHash || !(await bcrypt.compare(currentPassword, storedHash))) {
+    throw new GraphQLError('Current password is incorrect', {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+}
+
+/** BAD_USER_INPUT unless the password meets the shared rule. */
+function assertPasswordPolicy(password: string): void {
+  if (
+    password.length < PASSWORD_MIN_LENGTH ||
+    password.length > PASSWORD_MAX_LENGTH ||
+    !PASSWORD_PATTERN.test(password)
+  ) {
+    throw new GraphQLError(
+      'Password must be 8 to 128 characters and include an uppercase letter, a lowercase letter and a number.',
+      { extensions: { code: 'BAD_USER_INPUT' } }
+    );
+  }
+}
 
 function invalidResetLink(): GraphQLError {
   return new GraphQLError(INVALID_RESET_LINK, { extensions: { code: 'UNAUTHENTICATED' } });
@@ -155,6 +252,7 @@ type UpdateUserInput = {
   username?: string | null;
   email?: string | null;
   password?: string | null;
+  currentPassword?: string | null;
   avatar?: string | null;
   bio?: string | null;
   contributorBadge?: boolean | null;
@@ -244,6 +342,7 @@ export const userResolver = {
           {
             id: user.id,
             username: user.username,
+            name: user.name ?? null,
             avatar: user.avatar,
             numFollowers: uniqueArrayObjects(user.followerIds).length,
             numFollowing: uniqueArrayObjects(user.followingIds).length,
@@ -257,16 +356,7 @@ export const userResolver = {
       args: { userId: string; status?: string | null },
       context: GraphQLContext
     ): Promise<UserReportResult[]> => {
-      if (!context.user?._id) {
-        throw new GraphQLError('Authentication required', {
-          extensions: { code: 'UNAUTHENTICATED' },
-        });
-      }
-      if (context.user?.admin !== true) {
-        throw new GraphQLError('Admin access required', {
-          extensions: { code: 'FORBIDDEN' },
-        });
-      }
+      requireRole(context, 'moderator');
       if (!isObjectId(args.userId)) {
         throw new GraphQLError('Invalid ID format', {
           extensions: { code: 'BAD_USER_INPUT' },
@@ -321,16 +411,7 @@ export const userResolver = {
       args: { sortBy?: string | null; limit?: number | null },
       context: GraphQLContext
     ): Promise<Common.User[]> => {
-      if (!context.user?._id) {
-        throw new GraphQLError('Authentication required', {
-          extensions: { code: 'UNAUTHENTICATED' },
-        });
-      }
-      if (context.user.admin !== true) {
-        throw new GraphQLError('Admin access required', {
-          extensions: { code: 'FORBIDDEN' },
-        });
-      }
+      requireRole(context, 'moderator');
 
       const sortBy = args.sortBy ?? 'botReports';
       if (!isBotReportSortBy(sortBy)) {
@@ -361,16 +442,7 @@ export const userResolver = {
       args: { limit?: number | null; offset?: number | null },
       context: GraphQLContext
     ): Promise<Common.User[]> => {
-      if (!context.user?._id) {
-        throw new GraphQLError('Authentication required', {
-          extensions: { code: 'UNAUTHENTICATED' },
-        });
-      }
-      if (context.user.admin !== true) {
-        throw new GraphQLError('Admin access required', {
-          extensions: { code: 'FORBIDDEN' },
-        });
-      }
+      requireRole(context, 'admin');
 
       const limit = Math.min(Math.max(args.limit ?? USERS_DEFAULT_LIMIT, 1), USERS_MAX_LIMIT);
       const offset = Math.max(args.offset ?? 0, 0);
@@ -402,11 +474,16 @@ export const userResolver = {
       // Case-insensitive exact match without building a regex from user input.
       const matches = await context.prisma.user.findMany({
         where: { email: { equals: email, mode: 'insensitive' } },
-        select: { status: true },
+        select: { status: true, password: true },
       });
 
-      // An undecided request may be submitted again, so it isn't a duplicate (legacy rule).
-      if (matches.some((u) => u.status === INVITE_STATUS_REQUESTED)) return [];
+      // An undecided request may be submitted again, so it isn't a duplicate (legacy
+      // rule). Nor is an invite that was never used: requestUserAccess either points
+      // the person at it or, once it has lapsed, puts them back in the queue (#691).
+      const canRequestAgain = (u: { status: number | null; password: string | null }): boolean =>
+        u.status === INVITE_STATUS_REQUESTED ||
+        (u.status === INVITE_STATUS_APPROVED && !u.password);
+      if (matches.some(canRequestAgain)) return [];
 
       // This query is public: the form only needs to know a match exists, so no
       // user fields are returned.
@@ -430,12 +507,14 @@ export const userResolver = {
       // signup page. Session tokens are not links and are refused.
       let userId: string;
       let resetPayload: ReturnType<typeof verifyPasswordResetToken> | null = null;
+      let invitePayload: ReturnType<typeof verifyInviteSignupToken> | null = null;
       try {
         resetPayload = verifyPasswordResetToken(token);
         userId = resetPayload.userId;
       } catch {
         try {
-          userId = verifyInviteSignupToken(token).userId;
+          invitePayload = verifyInviteSignupToken(token);
+          userId = invitePayload.userId;
         } catch {
           return null;
         }
@@ -459,6 +538,11 @@ export const userResolver = {
         if (!isPasswordResetTokenCurrent(resetPayload, user.password)) return null;
       } else if (user.password || user.status !== INVITE_STATUS_APPROVED) {
         // Invite links only work until the account is set up.
+        return null;
+      } else if (
+        invitePayload &&
+        !(await isMemberInviteUsable(context.prisma, invitePayload, user.email))
+      ) {
         return null;
       }
 
@@ -545,16 +629,7 @@ export const userResolver = {
       const password = args.password ?? '';
       if (!token) throw invalidResetLink();
 
-      if (
-        password.length < PASSWORD_MIN_LENGTH ||
-        password.length > PASSWORD_MAX_LENGTH ||
-        !PASSWORD_PATTERN.test(password)
-      ) {
-        throw new GraphQLError(
-          'Password must be 8 to 128 characters and include an uppercase letter, a lowercase letter and a number.',
-          { extensions: { code: 'BAD_USER_INPUT' } }
-        );
-      }
+      assertPasswordPolicy(password);
 
       let payload: ReturnType<typeof verifyPasswordResetToken>;
       try {
@@ -580,14 +655,19 @@ export const userResolver = {
       const username = args.username?.trim();
       if (username && username !== user.username) throw invalidResetLink();
 
-      // Updating by id only: the token decides the account, never the username argument.
-      // Selecting just the id keeps Prisma from reading back fields that existing
-      // accounts don't have, such as `createdAt`.
-      await context.prisma.user.update({
-        where: { id: user.id },
+      // The token decides the account, never the username argument. The write only
+      // goes through while the stored hash is still the one the link was issued for,
+      // so of two requests with the same link at once only one succeeds (#107).
+      // An account without a password may have the field unset, which `null` alone
+      // doesn't match on MongoDB.
+      const currentHash = user.password
+        ? { password: user.password }
+        : { OR: [{ password: null }, { password: { isSet: false } }] };
+      const updated = await context.prisma.user.updateMany({
+        where: { id: user.id, ...currentHash },
         data: { password: await generateHashPassword(password) },
-        select: { id: true },
       });
+      if (updated.count !== 1) throw invalidResetLink();
 
       return true;
     },
@@ -649,7 +729,7 @@ export const userResolver = {
       // Unfinished invite accounts (status 1/4, no password) must use completeSignup.
       const targetBeforeUpdate = await context.prisma.user.findUnique({
         where: { id: targetId },
-        select: { id: true, password: true, status: true },
+        select: { id: true, email: true, password: true, status: true },
       });
       if (
         targetBeforeUpdate &&
@@ -680,20 +760,15 @@ export const userResolver = {
       }
 
       if (input.username !== undefined && input.username !== null) {
-        const username = input.username.trim();
+        // Saved in lowercase, like legacy (#748).
+        const username = normalizeUsername(input.username);
         if (username.length < 4 || username.length > 50) {
           throw new GraphQLError('Username must be between 4 and 50 characters', {
             extensions: { code: 'BAD_USER_INPUT' },
           });
         }
 
-        const existingUsername = await context.prisma.user.findFirst({
-          where: {
-            username,
-            NOT: { id: targetId },
-          },
-          select: { id: true },
-        });
+        const existingUsername = await findUsernameOwner(context.prisma, username, targetId);
 
         if (existingUsername) {
           throw new GraphQLError('Username already exists!', {
@@ -707,6 +782,11 @@ export const userResolver = {
         const email = input.email.trim().toLowerCase();
         if (!email) {
           throw new GraphQLError('Email is required', {
+            extensions: { code: 'BAD_USER_INPUT' },
+          });
+        }
+        if (email.length > MAX_EMAIL_LENGTH || !EMAIL_PATTERN.test(email)) {
+          throw new GraphQLError('Please enter a valid email address', {
             extensions: { code: 'BAD_USER_INPUT' },
           });
         }
@@ -728,13 +808,26 @@ export const userResolver = {
       }
 
       if (input.password) {
+        assertPasswordPolicy(input.password);
         const salt = await bcrypt.genSalt(10);
         updates.password = await bcrypt.hash(input.password, salt);
       }
 
-      if (input.avatar !== undefined && input.avatar !== null) {
-        updates.avatar = input.avatar;
+      // A stolen session alone can't take the account over: changing the email or the
+      // password needs the current password (#748). A new password also ends sign-ins
+      // made before it, because refresh tokens carry the password's fingerprint.
+      const changesEmail =
+        typeof updates.email === 'string' && updates.email !== targetBeforeUpdate?.email;
+      if (changesEmail || updates.password !== undefined) {
+        await confirmCurrentPassword(
+          context,
+          actorId,
+          targetBeforeUpdate?.password,
+          input.currentPassword
+        );
       }
+
+      // The avatar only changes through updateUserAvatar, which validates it (#705).
 
       if (input.bio !== undefined) {
         try {
@@ -769,8 +862,11 @@ export const userResolver = {
       }
 
       if (Object.keys(updates).length === 0) {
+        // Same public fields as a save, so members written by the legacy API
+        // (no createdAt, etc.) read without errors.
         const current = await context.prisma.user.findUnique({
           where: { id: targetId },
+          select: PUBLIC_USER_SELECT,
         });
         if (!current) {
           throw new GraphQLError('User not found', {
@@ -823,29 +919,36 @@ export const userResolver = {
         });
       }
 
+      // Members change only their own avatar, the same rule as updateUser.
       const actorId = context.user._id.toString();
-      const isAdmin = context.user.admin === true;
-      if (actorId !== targetId && !isAdmin) {
+      if (actorId !== targetId) {
         throw new GraphQLError('Not authorized to update this avatar', {
           extensions: { code: 'FORBIDDEN' },
         });
       }
 
-      if (
-        args.avatarQualities === undefined ||
-        args.avatarQualities === null ||
-        typeof args.avatarQualities !== 'object' ||
-        Array.isArray(args.avatarQualities)
-      ) {
-        throw new GraphQLError('avatarQualities must be an object', {
+      let avatar;
+      try {
+        avatar = validateAvatarQualities(args.avatarQualities);
+      } catch (err) {
+        throw new GraphQLError(err instanceof Error ? err.message : 'Invalid avatar', {
           extensions: { code: 'BAD_USER_INPUT' },
         });
       }
 
+      // After validation so refused attempts don't use up the hourly budget.
+      await enforceRateLimit(
+        context.prisma,
+        actorId,
+        'updateUserAvatar',
+        AVATAR_SAVES_PER_HOUR,
+        HOUR_IN_MS
+      );
+
       try {
         const updated = await context.prisma.user.update({
           where: { id: targetId },
-          data: { avatar: args.avatarQualities as Prisma.InputJsonValue },
+          data: { avatar: avatar as Prisma.InputJsonValue },
           select: PUBLIC_USER_SELECT,
         });
         return toPublicUser(updated as PrismaUserRecord);
@@ -912,10 +1015,14 @@ export const userResolver = {
         },
         select: { id: true },
       });
+      // Reporting someone you already reported is a normal outcome, not a failure, so it is
+      // returned (like SUCCESS) instead of thrown. The client shows a neutral message.
+      const alreadyReported = {
+        code: 'ALREADY_REPORTED',
+        message: 'You have already reported this user as a bot',
+      };
       if (existingReport) {
-        throw new GraphQLError('You have already reported this user as a bot', {
-          extensions: { code: 'BAD_USER_INPUT' },
-        });
+        return alreadyReported;
       }
 
       try {
@@ -926,10 +1033,9 @@ export const userResolver = {
           },
         });
       } catch (err: unknown) {
+        // Two requests raced and the unique (reporter, user) index rejected this one.
         if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-          throw new GraphQLError('You have already reported this user as a bot', {
-            extensions: { code: 'BAD_USER_INPUT' },
-          });
+          return alreadyReported;
         }
         throw err;
       }
@@ -948,6 +1054,270 @@ export const userResolver = {
         code: 'SUCCESS',
         message: 'Bot report submitted successfully',
       };
+    },
+
+    followUser: async (
+      _parent: unknown,
+      args: { user_id: string; action: string },
+      context: GraphQLContext
+    ): Promise<Common.User> => {
+      if (!context.user?._id) {
+        throw new GraphQLError('Authentication required', {
+          extensions: { code: 'UNAUTHENTICATED' },
+        });
+      }
+
+      const actorId = context.user._id.toString();
+      const targetId = args.user_id;
+
+      if (!targetId || !isObjectId(targetId)) {
+        throw new GraphQLError('Invalid user_id', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+
+      if (actorId === targetId) {
+        throw new GraphQLError("Can't follow the same user.", {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+
+      const [actor, target] = await Promise.all([
+        context.prisma.user.findUnique({
+          where: { id: actorId },
+          select: {
+            id: true,
+            name: true,
+            username: true,
+            followingIds: true,
+            accountStatus: true,
+          },
+        }),
+        context.prisma.user.findUnique({
+          where: { id: targetId },
+          select: { id: true, followerIds: true, accountStatus: true },
+        }),
+      ]);
+
+      if (!actor || isDisabled(actor)) {
+        throw new GraphQLError('Authentication required', {
+          extensions: { code: 'UNAUTHENTICATED' },
+        });
+      }
+      if (!target || isDisabled(target)) {
+        throw new GraphQLError('User not found', {
+          extensions: { code: 'NOT_FOUND' },
+        });
+      }
+
+      const follow = args.action === 'follow';
+      const actorFollowing = uniqueArrayObjects(actor.followingIds ?? []);
+      const targetFollowers = uniqueArrayObjects(target.followerIds ?? []);
+
+      const nextFollowing = follow
+        ? uniqueArrayObjects([...actorFollowing, targetId])
+        : actorFollowing.filter((id) => id !== targetId);
+      const nextFollowers = follow
+        ? uniqueArrayObjects([...targetFollowers, actorId])
+        : targetFollowers.filter((id) => id !== actorId);
+
+      await Promise.all([
+        context.prisma.user.update({
+          where: { id: actorId },
+          data: { followingIds: nextFollowing },
+          select: { id: true },
+        }),
+        context.prisma.user.update({
+          where: { id: targetId },
+          data: { followerIds: nextFollowers },
+          select: { id: true },
+        }),
+      ]);
+
+      if (follow) {
+        const alreadyNotified = await context.prisma.notification.findFirst({
+          where: {
+            userId: targetId,
+            userIdBy: actorId,
+            notificationType: 'FOLLOW',
+          },
+          select: { id: true },
+        });
+        if (!alreadyNotified) {
+          const labelName = actor.name?.trim() || actor.username;
+          await addNotification(context.prisma, {
+            userId: targetId,
+            userIdBy: actorId,
+            notificationType: 'FOLLOW',
+            label: `${labelName} has started following you.`,
+          });
+        }
+      }
+
+      const updatedActor = await context.prisma.user.findUniqueOrThrow({
+        where: { id: actorId },
+        select: PUBLIC_USER_SELECT,
+      });
+      return toPublicUser(updatedActor as PrismaUserRecord);
+    },
+
+    reportUser: async (
+      _parent: unknown,
+      args: { reportUserInput: Common.ReportUserInput },
+      context: GraphQLContext
+    ): Promise<{ code: string; message: string }> => {
+      if (!context.user?._id) {
+        throw new GraphQLError('Authentication required', {
+          extensions: { code: 'UNAUTHENTICATED' },
+        });
+      }
+
+      const reporterId = context.user._id.toString();
+      const input = args.reportUserInput;
+      const reportedUserId = input?._reportedUserId;
+
+      if (!reportedUserId || !isObjectId(reportedUserId)) {
+        throw new GraphQLError('Valid reported user id is required', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+
+      if (reporterId === reportedUserId) {
+        throw new GraphQLError('Cannot report yourself', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+
+      if (!input.reason || !isReportReason(input.reason)) {
+        throw new GraphQLError('Invalid report reason', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+
+      const severityRaw = input.severity?.trim() || 'medium';
+      if (!isReportSeverity(severityRaw)) {
+        throw new GraphQLError('Invalid report severity', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+
+      const reportedUser = await context.prisma.user.findUnique({
+        where: { id: reportedUserId },
+        select: { id: true },
+      });
+      if (!reportedUser) {
+        throw new GraphQLError('User not found', {
+          extensions: { code: 'NOT_FOUND' },
+        });
+      }
+
+      const existingReport = await context.prisma.userReport.findFirst({
+        where: {
+          reporterId,
+          reportedUserId,
+          status: { in: [ReportStatus.pending, ReportStatus.reviewed] },
+        },
+        select: { id: true },
+      });
+      if (existingReport) {
+        throw new GraphQLError('You have already reported this user', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+
+      await context.prisma.userReport.create({
+        data: {
+          reporterId,
+          reportedUserId,
+          reason: input.reason,
+          description: input.description?.trim() || undefined,
+          severity: severityRaw,
+          status: ReportStatus.pending,
+        },
+        select: { id: true },
+      });
+
+      // Fire-and-forget: reputation must not block the report response.
+      void calculateUserReputation(context.prisma, reportedUserId).catch((err: unknown) => {
+        logger.warn('reportUser: reputation recalculation failed', {
+          reportedUserId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+
+      return {
+        code: 'SUCCESS',
+        message: 'User report submitted successfully',
+      };
+    },
+
+    disableUser: async (
+      _parent: unknown,
+      args: { userId: string },
+      context: GraphQLContext
+    ): Promise<Common.User> => {
+      requireRole(context, 'moderator');
+      if (!args.userId || !isObjectId(args.userId)) {
+        throw new GraphQLError('Invalid userId', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+
+      const existing = await context.prisma.user.findUnique({
+        where: { id: args.userId },
+        select: STAFF_TARGET_SELECT,
+      });
+      if (!existing) {
+        throw new GraphQLError('User not found', {
+          extensions: { code: 'NOT_FOUND' },
+        });
+      }
+      if (existing.isAdmin) {
+        throw new GraphQLError('Cannot disable admin accounts', {
+          extensions: { code: 'FORBIDDEN' },
+        });
+      }
+      refuseStaffTargetForModerator(context, existing);
+
+      const updated = await context.prisma.user.update({
+        where: { id: args.userId },
+        data: { accountStatus: 'disabled' },
+        select: ADMIN_USER_STATUS_SELECT,
+      });
+      await recordStaffAction(context, 'user_disabled', args.userId);
+      return toPublicUser(updated as PrismaUserRecord);
+    },
+
+    enableUser: async (
+      _parent: unknown,
+      args: { userId: string },
+      context: GraphQLContext
+    ): Promise<Common.User> => {
+      requireRole(context, 'moderator');
+      if (!args.userId || !isObjectId(args.userId)) {
+        throw new GraphQLError('Invalid userId', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+
+      const existing = await context.prisma.user.findUnique({
+        where: { id: args.userId },
+        select: STAFF_TARGET_SELECT,
+      });
+      if (!existing) {
+        throw new GraphQLError('User not found', {
+          extensions: { code: 'NOT_FOUND' },
+        });
+      }
+      refuseStaffTargetForModerator(context, existing);
+
+      const updated = await context.prisma.user.update({
+        where: { id: args.userId },
+        data: { accountStatus: 'active' },
+        select: ADMIN_USER_STATUS_SELECT,
+      });
+      await recordStaffAction(context, 'user_enabled', args.userId);
+      return toPublicUser(updated as PrismaUserRecord);
     },
   },
   User: {

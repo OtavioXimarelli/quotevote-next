@@ -29,15 +29,27 @@ export const UPDATE_PRESENCE = gql`
 `
 
 /**
- * Add buddy mutation (send friend request)
+ * Add buddy mutation (send buddy request)
  */
 export const ADD_BUDDY = gql`
-  mutation AddBuddy($roster: RosterInput!) {
-    addBuddy(roster: $roster) {
+  mutation AddBuddy($userId: String!) {
+    addBuddy(userId: $userId) {
       _id
-      buddyId
       status
-      created
+      createdAt
+      acceptedAt
+      requester {
+        _id
+        name
+        username
+        avatar
+      }
+      recipient {
+        _id
+        name
+        username
+        avatar
+      }
     }
   }
 `
@@ -46,11 +58,24 @@ export const ADD_BUDDY = gql`
  * Accept buddy request mutation
  */
 export const ACCEPT_BUDDY = gql`
-  mutation AcceptBuddy($rosterId: String!) {
-    acceptBuddy(rosterId: $rosterId) {
+  mutation AcceptBuddy($requestId: String!) {
+    acceptBuddy(requestId: $requestId) {
       _id
       status
-      updated
+      createdAt
+      acceptedAt
+      requester {
+        _id
+        name
+        username
+        avatar
+      }
+      recipient {
+        _id
+        name
+        username
+        avatar
+      }
     }
   }
 `
@@ -59,35 +84,10 @@ export const ACCEPT_BUDDY = gql`
  * Decline buddy request mutation
  */
 export const DECLINE_BUDDY = gql`
-  mutation DeclineBuddy($rosterId: String!) {
-    declineBuddy(rosterId: $rosterId) {
+  mutation DeclineBuddy($requestId: String!) {
+    declineBuddy(requestId: $requestId) {
       _id
-    }
-  }
-`
-
-/**
- * Block buddy mutation
- */
-export const BLOCK_BUDDY = gql`
-  mutation BlockBuddy($buddyId: String!) {
-    blockBuddy(buddyId: $buddyId) {
-      _id
-      status
-      updated
-    }
-  }
-`
-
-/**
- * Unblock buddy mutation
- */
-export const UNBLOCK_BUDDY = gql`
-  mutation UnblockBuddy($buddyId: String!) {
-    unblockBuddy(buddyId: $buddyId) {
-      _id
-      status
-      updated
+      success
     }
   }
 `
@@ -96,9 +96,36 @@ export const UNBLOCK_BUDDY = gql`
  * Remove buddy mutation
  */
 export const REMOVE_BUDDY = gql`
-  mutation RemoveBuddy($buddyId: String!) {
-    removeBuddy(buddyId: $buddyId) {
+  mutation RemoveBuddy($userId: String!) {
+    removeBuddy(userId: $userId) {
       _id
+      success
+    }
+  }
+`
+
+/**
+ * Block user mutation
+ */
+export const BLOCK_USER = gql`
+  mutation BlockUser($userId: String!) {
+    blockUser(userId: $userId) {
+      userId
+      blockedByMe
+      blockedMe
+    }
+  }
+`
+
+/**
+ * Unblock user mutation
+ */
+export const UNBLOCK_USER = gql`
+  mutation UnblockUser($userId: String!) {
+    unblockUser(userId: $userId) {
+      userId
+      blockedByMe
+      blockedMe
     }
   }
 `
@@ -146,11 +173,11 @@ export const UPDATE_USER_PASSWORD = gql`
 `
 
 /**
- * Create group mutation
+ * Create a tag. The caller becomes its creator and admin.
  */
-export const CREATE_GROUP = gql`
-  mutation createGroup($group: GroupInput!) {
-    createGroup(group: $group) {
+export const CREATE_TAG = gql`
+  mutation createTag($tag: TagInput!) {
+    createTag(tag: $tag) {
       _id
       title
       description
@@ -312,7 +339,7 @@ export const REPORT_POST = gql`
   mutation reportPost($postId: String!, $userId: String!) {
     reportPost(postId: $postId, userId: $userId) {
       _id
-      reportedBy
+      reportCount
     }
   }
 `
@@ -504,6 +531,27 @@ export const DELETE_NOTIFICATION = gql`
 `
 
 /**
+ * Mark one notification read; it stays listed.
+ */
+export const MARK_NOTIFICATION_READ = gql`
+  mutation markNotificationRead($notificationId: String!) {
+    markNotificationRead(notificationId: $notificationId) {
+      _id
+      status
+    }
+  }
+`
+
+/**
+ * Mark every unread notification of the signed-in user read. Returns how many.
+ */
+export const MARK_ALL_NOTIFICATIONS_READ = gql`
+  mutation markAllNotificationsRead {
+    markAllNotificationsRead
+  }
+`
+
+/**
  * Request user access mutation
  * Used for requesting platform access via email invitation
  */
@@ -575,6 +623,29 @@ export const UPDATE_USER = gql`
 `
 
 /**
+ * Finish an invite-based signup (new backend). The invite token is not a session,
+ * so the user signs in afterwards.
+ */
+export const COMPLETE_SIGNUP = gql`
+  mutation completeSignup(
+    $token: String!
+    $username: String!
+    $password: String!
+    $acceptedTermsVersion: String!
+  ) {
+    completeSignup(
+      token: $token
+      username: $username
+      password: $password
+      acceptedTermsVersion: $acceptedTermsVersion
+    ) {
+      _id
+      username
+    }
+  }
+`
+
+/**
  * Update user avatar mutation
  * Used by AvatarEditor for updating avatar qualities (topType, hairColor, etc.)
  */
@@ -586,6 +657,16 @@ export const UPDATE_USER_AVATAR = gql`
       name
       email
       avatar
+    }
+  }
+`
+
+/** Accept the current Terms of Service after a material change (#723). */
+export const ACCEPT_TERMS = gql`
+  mutation acceptTerms($termsVersion: String!) {
+    acceptTerms(termsVersion: $termsVersion) {
+      currentVersion
+      accepted
     }
   }
 `

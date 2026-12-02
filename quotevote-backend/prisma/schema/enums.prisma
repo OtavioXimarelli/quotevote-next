@@ -36,6 +36,7 @@ enum NotificationType {
   COMMENT
   COMMENTED
   QUOTE
+  QUOTED
   MESSAGE
   MENTION
   SYSTEM
@@ -91,4 +92,17 @@ enum ReportReason {
 enum TermsAcceptanceSource {
   direct_registration
   invite_completion
+  reacceptance
+}
+
+// What a staff member did (#616), recorded in StaffAction.
+enum StaffActionKind {
+  role_granted
+  role_revoked
+  invite_approved
+  invite_declined
+  invite_reset
+  user_disabled
+  user_enabled
+  content_removed
 }

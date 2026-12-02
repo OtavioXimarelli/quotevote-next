@@ -170,6 +170,8 @@ describe('GraphQL Context Factory (createHttpContext)', () => {
           avatar: true,
           bio: true,
           isAdmin: true,
+          isModerator: true,
+          isInviteApprover: true,
           accountStatus: true,
           followingIds: true,
           followerIds: true,
@@ -180,6 +182,33 @@ describe('GraphQL Context Factory (createHttpContext)', () => {
       expect(context.user?._id).toBe('user-123');
       expect(context.user?.username).toBe('testuser');
       expect(context.userId).toBe('user-123');
+    });
+
+    it('carries staff roles from the database record, and reads missing ones as false (#616)', async () => {
+      (auth.verifyToken as jest.Mock).mockResolvedValue({ userId: 'user-123' });
+      (defaultPrisma.user.findUnique as jest.Mock).mockResolvedValue({
+        ...mockPrismaUser,
+        isModerator: true,
+        isInviteApprover: true,
+      });
+
+      const staff = await createHttpContext({
+        req: mockReq({ headers: { authorization: 'Bearer valid-jwt-token' } }),
+        res: mockRes(),
+      });
+      expect(staff.user).toEqual(
+        expect.objectContaining({ admin: false, isModerator: true, isInviteApprover: true })
+      );
+
+      // An older record without the fields.
+      (defaultPrisma.user.findUnique as jest.Mock).mockResolvedValue(mockPrismaUser);
+      const member = await createHttpContext({
+        req: mockReq({ headers: { authorization: 'Bearer valid-jwt-token' } }),
+        res: mockRes(),
+      });
+      expect(member.user).toEqual(
+        expect.objectContaining({ admin: false, isModerator: false, isInviteApprover: false })
+      );
     });
 
     it('sets user to null and userId to null when no token is provided', async () => {
@@ -295,6 +324,54 @@ describe('GraphQL Context Factory (createHttpContext)', () => {
       await expect(createHttpContext({ req, res })).rejects.toMatchObject({
         extensions: { code: 'UNAUTHENTICATED' },
       });
+    });
+
+    it('refuses a protected request from a disabled account (#748)', async () => {
+      (auth.verifyToken as jest.Mock).mockResolvedValue({ userId: 'user-123' });
+      (defaultPrisma.user.findUnique as jest.Mock).mockResolvedValue({
+        ...mockPrismaUser,
+        accountStatus: 'disabled',
+      });
+
+      const req = mockReq({
+        headers: { authorization: 'Bearer still-valid-token' },
+        body: { query: 'mutation { addPost(post: {}) { _id } }' },
+      });
+
+      await expect(createHttpContext({ req, res: mockRes() })).rejects.toMatchObject({
+        extensions: { code: 'UNAUTHENTICATED' },
+      });
+    });
+
+    it('treats a disabled account as a guest on a public request (#748)', async () => {
+      (auth.verifyToken as jest.Mock).mockResolvedValue({ userId: 'user-123' });
+      (defaultPrisma.user.findUnique as jest.Mock).mockResolvedValue({
+        ...mockPrismaUser,
+        accountStatus: 'disabled',
+      });
+
+      const req = mockReq({
+        headers: { authorization: 'Bearer still-valid-token' },
+        body: { query: 'query { posts { id } }' },
+      });
+      const context = await createHttpContext({ req, res: mockRes() });
+
+      expect(context.user).toBeNull();
+      expect(context.userId).toBeNull();
+    });
+
+    it('keeps an active account, and one with no status saved, signed in (#748)', async () => {
+      (auth.verifyToken as jest.Mock).mockResolvedValue({ userId: 'user-123' });
+      const query = { query: 'mutation { addPost(post: {}) { _id } }' };
+
+      for (const record of [{ ...mockPrismaUser, accountStatus: 'active' }, mockPrismaUser]) {
+        (defaultPrisma.user.findUnique as jest.Mock).mockResolvedValue(record);
+        const context = await createHttpContext({
+          req: mockReq({ headers: { authorization: 'Bearer valid-token' }, body: query }),
+          res: mockRes(),
+        });
+        expect(context.userId).toBe('user-123');
+      }
     });
 
     it('allows protected query when valid authentication is present', async () => {

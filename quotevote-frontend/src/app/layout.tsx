@@ -6,8 +6,16 @@ import { ApolloProviderWrapper } from "@/lib/apollo";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { AuthModalProvider } from "@/context/AuthModalContext";
 import { AuthGateDialog } from "@/components/AuthGateDialog";
+import { TermsReacceptanceDialog } from "@/components/TermsReacceptanceDialog";
+import { SessionKeeper } from "@/components/SessionKeeper";
 import { ThemeContextProvider } from "@/context/ThemeContext";
 import { cn } from "@/lib/utils";
+import {
+  quoteFont,
+  redesignFont,
+  redesignItalicFont,
+  wordmarkFont,
+} from "@/lib/fonts/redesignFont";
 import { DEFAULT_DESCRIPTION, SITE_NAME, getSiteUrl } from "@/lib/seo/metadata";
 import "./globals.css";
 
@@ -65,7 +73,14 @@ export default function RootLayout({
         />
       </head>
       <body
-        className={cn(inter.variable, "font-sans antialiased")}
+        className={cn(
+          inter.variable,
+          redesignFont.variable,
+          wordmarkFont.variable,
+          redesignItalicFont.variable,
+          quoteFont.variable,
+          "font-sans antialiased"
+        )}
       >
         <ErrorBoundary>
           <ApolloProviderWrapper>
@@ -73,6 +88,8 @@ export default function RootLayout({
               <AuthModalProvider>
                 {children}
                 <AuthGateDialog />
+                <TermsReacceptanceDialog />
+                <SessionKeeper />
                 <Toaster position="top-right" richColors closeButton />
               </AuthModalProvider>
             </ThemeContextProvider>
