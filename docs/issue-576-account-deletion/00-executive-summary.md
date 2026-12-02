@@ -1,8 +1,9 @@
 # Account Deletion Audit — Executive Summary
 
 **Issue:** [#576 Document and Validate a Verified Account Deletion Runbook](https://github.com/QuoteVote/quotevote-next/issues/576)  
-**Branch:** `issue-576-account-deletion-audit`  
-**Date:** 2026-11-05 (revised 2026-11-24 — PO review corrections applied)  
+**Sub-issue:** [#817 Audit Account Data Inventory and Existing Deletion Behavior](https://github.com/QuoteVote/quotevote-next/issues/817)  
+**Branch:** `issue-817-account-data-inventory` (forked from `issue-576-account-deletion-audit`; **merged with current `main` 2026-12-01**)  
+**Date:** 2026-11-05 (revised 2026-11-24 — PO review corrections; revised 2026-11-30 — #817 fields and findings; **revalidated 2026-12-01 against current `main`** per the #817 review)  
 **Status:** Stage A — Documentation and Audit (no production mutation)
 
 ---
@@ -19,17 +20,18 @@ This audit documents Quote.Vote's current account-deletion capabilities against 
 
 ---
 
-## Revision Note (2026-11-24; corrected 2026-11-30)
+## Revision Note (2026-11-24; corrected 2026-11-30; **revalidated 2026-12-01**)
 
-PO review feedback has been incorporated:
+PO review feedback has been incorporated; the #817 review then required a revalidation against current `main` (~260 commits had landed since this branch's baseline):
 
-1. **Count corrected:** **24 of 27** Prisma models reference users (previously reported as 22). Of the 24, **16 are runtime-active** and **8 are legacy** — never written by the current backend (Vote, VoteLog, DirectMessage, Roster, UserReputation, UserReport, Tag, Collection). *(Vote moved to legacy 2026-11-30 — see item 7.)*
+1. **Count corrected:** **25 of 28** Prisma models reference users (StaffAction added by #835-era changes; previously 24 of 27). Of the 25, **20 are runtime-active** and **5 are legacy** — never written by the current backend (VoteLog, DirectMessage, Roster, UserReputation, Collection).
 2. **Evidence labels added:** every inventory claim is now labeled ✅ verified runtime behavior (file:line), 📋 schema-based assumption, or ⚠️ legacy.
 3. **Out-of-policy items removed:** quotation-notification and a dedicated removal-request workflow were excluded from the approved policy by design — they are no longer listed as missing features.
 4. **Retention analyses added:** TermsAcceptance, VoteLog, and UserReputation/`conductScore` (see data inventory).
-5. **Verified:** DirectMessage is dead; Roster is read-only legacy (still read by 4 frontend components); backups are not in the repo (infra questionnaire issued).
+5. **Verified:** DirectMessage is dead; Roster is backend-only legacy (frontend weaned onto `GET_BUDDY_LIST`); backups are not in the repo (infra questionnaire issued).
 6. **Scope:** implementation issues are filed separately after Stage A review; #576 remains documentation-only.
-7. **(2026-11-30, #817)** **Vote reclassified to legacy:** `addVote`/`deleteVote` have no resolvers and no vote write path exists anywhere — the earlier "vote withdrawal works" claim was wrong, and the frontend's voting mutations are a broken contract (see the data inventory's Vote section). Per-model owner/provenance/visibility/retention fields, verified infrastructure findings (no search/cache/Morgan; winston-only logs), and the SendGrid processor inventory were added to `01-data-inventory.md`.
+7. **(2026-11-30, #817)** Per-model owner/provenance/visibility/retention fields, verified infrastructure findings (no search/cache/Morgan; winston-only logs), and the SendGrid processor inventory were added to `01-data-inventory.md`. That pass classified Vote as legacy ("no vote write path") — **true of the stale pre-merge baseline only.**
+8. **(2026-12-01, #817 review revalidation)** Branch merged with current `main` (`dc1fe1f`) and every affected finding re-verified: **voting is implemented** (`voteResolver.ts`; withdrawal works, including after post closure per D4); **disabled-account enforcement closed** (#835: immediate on HTTP, ≤60 s on subscriptions, with moderator-gated `disableUser`/`enableUser` + `StaffAction` audit); **`Post.reportedBy` is staff-gated** (#846); **TermsAcceptance gained a reacceptance flow** (#836); **`followUser`/`reportUser`/`createTag`/`getUserInvites` now have resolvers**; email/password changes require the current password (#845); Approve/Reject confirmed as **intended member-facing voting actions**; and **D9 policy is already decided** — username reservation is an implementation gap, not an open question. See the data inventory's 2026-12-01 verification log.
 
 ---
 
@@ -39,7 +41,7 @@ PO review feedback has been incorporated:
 - ✅ Individual content deletion: members can delete their own posts, comments, quotes, and chat messages (soft-delete flags)
 - ✅ Tombstone text for deleted chat messages: "Message deleted by its author"
 - ✅ Authorization checks: author-only deletion for all content types
-- ❌ **(corrected 2026-11-30)** ~~Vote withdrawal: reduces aggregate counts correctly~~ **no vote write path exists at all** — `addVote`/`deleteVote` have no resolvers; the frontend's voting mutations are a broken contract
+- ✅ **(revalidated 2026-12-01)** Vote casting and withdrawal: `addVote`/`deleteVote` are implemented (`voteResolver.ts`); withdrawal reduces aggregate totals transactionally and remains possible after post closure (D4-aligned)
 
 **What's missing:**
 - ❌ **No account deletion workflow** — no way for a member to permanently delete their account
@@ -49,7 +51,7 @@ PO review feedback has been incorporated:
 - ❌ **No moderation evidence workflow** — no 2-business-day hold or 30-day purge for reports
 - ❌ **No username/email reservation** — old usernames could be reused by new accounts
 
-**Data model:** 24 of 27 Prisma models reference users (corrected 2026-11-24, Vote reclassified 2026-11-30; Content, Creator, and Domain are out of scope). Verified: **16 runtime-active, 8 legacy** — never written by the current backend.
+**Data model:** 25 of 28 Prisma models reference users (revalidated 2026-12-01 against current `main`; Content, Creator, and Domain are out of scope; StaffAction added). Verified: **20 runtime-active, 5 legacy** — never written by the current backend.
 
 ---
 
