@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { userResolver } from '~/data/resolvers/userResolver';
 import type { GraphQLContext } from '~/types/graphql';
-import { PUBLIC_USER_SELECT } from '~/data/utils/userPrismaMapper';
+import { FINISHED_SIGNUP_WHERE, PUBLIC_USER_SELECT } from '~/data/utils/userPrismaMapper';
 import { loadUserReputation } from '~/data/resolvers/utils/reputation';
 
 jest.mock('bcryptjs', () => ({
@@ -83,7 +83,7 @@ describe('userResolver', () => {
 
       expect(result).toBeNull();
       expect(ctx.prisma.user.findFirst).toHaveBeenCalledWith({
-        where: { username: 'alice' },
+        where: { username: 'alice', ...FINISHED_SIGNUP_WHERE },
         select: { ...PUBLIC_USER_SELECT, accountStatus: true },
       });
     });
@@ -116,6 +116,131 @@ describe('userResolver', () => {
         name: 'Alice',
       });
     });
+
+    it('looks up a user by user_id', async () => {
+      const ctx = mockContext();
+      (ctx.prisma.user.findFirst as jest.Mock).mockResolvedValue({
+        id: otherId,
+        username: 'bob',
+        accountStatus: 'active',
+      });
+
+      const result = await userResolver.Query.user(null, { user_id: otherId }, ctx);
+
+      expect(result?._id).toBe(otherId);
+      expect(ctx.prisma.user.findFirst).toHaveBeenCalledWith({
+        where: { id: otherId, ...FINISHED_SIGNUP_WHERE },
+        select: { ...PUBLIC_USER_SELECT, accountStatus: true },
+      });
+    });
+
+    it('looks up a user by creatorId', async () => {
+      const ctx = mockContext();
+      (ctx.prisma.user.findFirst as jest.Mock).mockResolvedValue({
+        id: otherId,
+        username: 'bob',
+        accountStatus: 'active',
+      });
+
+      const result = await userResolver.Query.user(null, { creatorId: otherId }, ctx);
+
+      expect(result?._id).toBe(otherId);
+      expect(ctx.prisma.user.findFirst).toHaveBeenCalledWith({
+        where: { id: otherId, ...FINISHED_SIGNUP_WHERE },
+        select: { ...PUBLIC_USER_SELECT, accountStatus: true },
+      });
+    });
+
+    it('rejects a query without a user argument', async () => {
+      const ctx = mockContext();
+
+      await expect(userResolver.Query.user(null, {}, ctx)).rejects.toMatchObject({
+        extensions: { code: 'BAD_USER_INPUT' },
+      });
+      expect(ctx.prisma.user.findFirst).not.toHaveBeenCalled();
+      expect(ctx.prisma.user.findUnique).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['user_id', { user_id: 'not-an-object-id' }],
+      ['creatorId', { creatorId: 'not-an-object-id' }],
+    ])('rejects an invalid %s without querying Prisma', async (_argument, args) => {
+      const ctx = mockContext();
+
+      await expect(userResolver.Query.user(null, args, ctx)).rejects.toMatchObject({
+        extensions: { code: 'BAD_USER_INPUT' },
+      });
+      expect(ctx.prisma.user.findFirst).not.toHaveBeenCalled();
+      expect(ctx.prisma.user.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('returns null for a valid but nonexistent ID instead of another user', async () => {
+      const ctx = mockContext();
+      const missingId = '507f1f77bcf86cd799439013';
+      (ctx.prisma.user.findFirst as jest.Mock).mockResolvedValue(null);
+
+      await expect(userResolver.Query.user(null, { user_id: missingId }, ctx)).resolves.toBeNull();
+      expect(ctx.prisma.user.findFirst).toHaveBeenCalledWith({
+        where: { id: missingId, ...FINISHED_SIGNUP_WHERE },
+        select: { ...PUBLIC_USER_SELECT, accountStatus: true },
+      });
+    });
+
+    it('returns null for a valid but nonexistent creatorId instead of another user', async () => {
+      const ctx = mockContext();
+      const missingId = '507f1f77bcf86cd799439013';
+      (ctx.prisma.user.findFirst as jest.Mock).mockResolvedValue(null);
+
+      await expect(
+        userResolver.Query.user(null, { creatorId: missingId }, ctx)
+      ).resolves.toBeNull();
+      expect(ctx.prisma.user.findFirst).toHaveBeenCalledWith({
+        where: { id: missingId, ...FINISHED_SIGNUP_WHERE },
+        select: { ...PUBLIC_USER_SELECT, accountStatus: true },
+      });
+    });
+
+    it('uses user_id before other arguments', async () => {
+      const ctx = mockContext();
+      (ctx.prisma.user.findFirst as jest.Mock).mockResolvedValue({
+        id: otherId,
+        username: 'bob',
+        accountStatus: 'active',
+      });
+
+      const result = await userResolver.Query.user(
+        null,
+        { user_id: otherId, creatorId: actorId, username: 'alice' },
+        ctx
+      );
+
+      expect(result?._id).toBe(otherId);
+      expect(ctx.prisma.user.findFirst).toHaveBeenCalledWith({
+        where: { id: otherId, ...FINISHED_SIGNUP_WHERE },
+        select: { ...PUBLIC_USER_SELECT, accountStatus: true },
+      });
+    });
+
+    it('uses creatorId before username', async () => {
+      const ctx = mockContext();
+      (ctx.prisma.user.findFirst as jest.Mock).mockResolvedValue({
+        id: otherId,
+        username: 'bob',
+        accountStatus: 'active',
+      });
+
+      const result = await userResolver.Query.user(
+        null,
+        { creatorId: otherId, username: 'alice' },
+        ctx
+      );
+
+      expect(result?._id).toBe(otherId);
+      expect(ctx.prisma.user.findFirst).toHaveBeenCalledWith({
+        where: { id: otherId, ...FINISHED_SIGNUP_WHERE },
+        select: { ...PUBLIC_USER_SELECT, accountStatus: true },
+      });
+    });
   });
 
   describe('Query.searchUser', () => {
@@ -142,6 +267,7 @@ describe('userResolver', () => {
             { name: { contains: '@.*', mode: 'insensitive' } },
             { username: { contains: '@.*', mode: 'insensitive' } },
           ],
+          ...FINISHED_SIGNUP_WHERE,
         },
         select: { ...PUBLIC_USER_SELECT, accountStatus: true },
         take: 20,
@@ -214,23 +340,89 @@ describe('userResolver', () => {
     it('saves a new username in lowercase and checks it ignoring capitals (#748)', async () => {
       const ctx = mockContext();
       (ctx.prisma.user.findFirst as jest.Mock).mockResolvedValue(null);
-      (ctx.prisma.user.update as jest.Mock).mockResolvedValue({ id: actorId, username: 'alice.r' });
+      (ctx.prisma.user.update as jest.Mock).mockResolvedValue({ id: actorId, username: 'alice_r' });
 
       await userResolver.Mutation.updateUser(
         null,
-        { user: { _id: actorId, username: ' Alice.R ' } },
+        { user: { _id: actorId, username: ' Alice_R ' } },
         ctx
       );
 
       expect(ctx.prisma.user.findFirst).toHaveBeenCalledWith({
         where: {
-          username: { equals: 'alice\\.r', mode: 'insensitive' },
+          username: { equals: 'alice_r', mode: 'insensitive' },
           NOT: { id: actorId },
         },
         select: { id: true },
       });
       expect((ctx.prisma.user.update as jest.Mock).mock.calls[0][0].data).toEqual({
-        username: 'alice.r',
+        username: 'alice_r',
+      });
+    });
+
+    describe('username rule (#849)', () => {
+      it.each(['alice@example.com', 'al', 'a'.repeat(21), 'alice.r', 'alice r'])(
+        'refuses %p, which signup would refuse too',
+        async (username) => {
+          const ctx = mockContext();
+          (ctx.prisma.user.findUnique as jest.Mock).mockResolvedValue({
+            id: actorId,
+            password: 'hash',
+            status: null,
+            username: 'alice',
+          });
+
+          await expect(
+            userResolver.Mutation.updateUser(null, { user: { _id: actorId, username } }, ctx)
+          ).rejects.toThrow('Username must be 3 to 20 letters, digits or underscores');
+          expect(ctx.prisma.user.update).not.toHaveBeenCalled();
+        }
+      );
+
+      it('lets a member with an older username save their other details', async () => {
+        const ctx = mockContext();
+        (ctx.prisma.user.findUnique as jest.Mock).mockResolvedValue({
+          id: actorId,
+          password: 'hash',
+          status: null,
+          username: 'old.name@example.com',
+        });
+        (ctx.prisma.user.update as jest.Mock).mockResolvedValue({
+          id: actorId,
+          username: 'old.name@example.com',
+        });
+
+        await userResolver.Mutation.updateUser(
+          null,
+          { user: { _id: actorId, username: 'Old.Name@example.com', name: 'Old Name' } },
+          ctx
+        );
+
+        expect((ctx.prisma.user.update as jest.Mock).mock.calls[0][0].data).toEqual({
+          name: 'Old Name',
+        });
+        expect(ctx.prisma.user.findFirst).not.toHaveBeenCalled();
+      });
+
+      it('still saves an unchanged username with capitals in lowercase (#826)', async () => {
+        const ctx = mockContext();
+        (ctx.prisma.user.findUnique as jest.Mock).mockResolvedValue({
+          id: actorId,
+          password: 'hash',
+          status: null,
+          username: 'Alice',
+        });
+        (ctx.prisma.user.update as jest.Mock).mockResolvedValue({ id: actorId, username: 'alice' });
+
+        await userResolver.Mutation.updateUser(
+          null,
+          { user: { _id: actorId, username: 'Alice' } },
+          ctx
+        );
+
+        expect((ctx.prisma.user.update as jest.Mock).mock.calls[0][0].data).toEqual({
+          username: 'alice',
+        });
       });
     });
 
