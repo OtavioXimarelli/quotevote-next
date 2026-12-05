@@ -30,7 +30,7 @@
 - ✅ "Don't promise what the house cannot deliver" — inventory shows current capabilities
 - ✅ "Distinguish live-system completion from backup/processor expiration" — note backup/processor unknowns
 
-**Status:** ✅ Revised — PO review corrections applied (2026-11-24); ✅ upgraded for **#817** (2026-11-30) — per-model owner/provenance/visibility/retention fields, verified infrastructure findings (no search/cache/Morgan; winston-only logs; SendGrid sole processor), `bookmarkedBy` runtime classification, and two verified corrections (Vote has no write path at all; Roster nested reads resolve null per #842). See the 2026-11-30 verification log in `01-data-inventory.md`.
+**Status:** ✅ Revised — PO review corrections applied (2026-11-24); ✅ upgraded for **#817** (2026-11-30); ✅ **revalidated against current `main` and accepted — #817 closed as completed (2026-12-01)**. The 2026-11-30 "Vote has no write path" correction was itself corrected by the revalidation (voting is implemented, `voteResolver.ts`); final counts 25 user-referencing models of 28, 20 runtime-active, 5 legacy. Security/privacy findings routed by the reviewer to #851–#855. See the verification logs (2026-11-24, 2026-11-30, 2026-12-01) in `01-data-inventory.md`.
 
 **PO-review rework checklist (2026-11-24):**
 - [x] Correct model count in executive summary: 22 → **24 of 27** user-referencing models
@@ -308,12 +308,15 @@
 3. Design constraint on "Deleted member": **no reconstructible per-member voting history** — a single shared sentinel identifier across a member's votes is forbidden.
 
 **Follow-up Issue Candidates (file after Stage A review; NOT part of #576):**
-1. Enforce `accountStatus` in GraphQL context hydration (≤15-min residual access window)
-2. Add an admin mutation to set `accountStatus` (no write path exists today)
-3. D8 audit/verification ledger infrastructure (nothing exists beyond winston file logs)
-4. Social-graph cleanup depends on the #582 frontend buddy-mutation contract fix (frontend still sends legacy Roster-shaped arguments)
-5. Roster retirement plan (post-backfill hard-drop) and DirectMessage schema removal
-6. Per Critical Gaps 1–6: deletion workflow (D2), "Deleted member" disassociation (D3–D5), read-only enforcement (D4–D5), social-graph cleanup (D6), moderation hold workflow (D7), username/email reservation (D9)
+
+*Routed (2026-12-01):* the audit's security/privacy findings are tracked by the reviewer under **#851–#855** — do not re-file: #851 getRoster email exposure, #852 public read receipts, #853 presence/Invisible (closed with a new lastSeen defect found), #854 recipient emails in logs (closed — fixed by #858), #855 bookmark visibility (closed — founder-approved private).
+
+1. ~~Enforce `accountStatus` in GraphQL context hydration~~ **resolved by #835** (immediate on HTTP, ≤60 s on subscriptions; `disableUser`/`enableUser` exist, moderator-gated)
+2. ~~Add an admin mutation to set `accountStatus`~~ **resolved by #835** (`disableUser`/`enableUser`)
+3. D8 audit/verification ledger infrastructure — partially unblocked: `StaffAction` (#835) is an append-only staff audit precedent, but a per-deletion verification ledger still does not exist
+4. ~~Social-graph cleanup depends on the #582 frontend buddy-mutation contract fix~~ **resolved on current `main`** (frontend no longer sends Roster-shaped writes)
+5. Roster retirement plan (backend read paths only now — frontend weaned; O4 decision narrowed) and DirectMessage schema removal
+6. Per Critical Gaps 1–6: deletion workflow (D2), "Deleted member" disassociation (D3–D5), read-only enforcement (D4–D5), social-graph cleanup (D6), moderation hold workflow (D7), username/email reservation **implementation** (D9 — policy already established)
 
 **Critical Gaps Identified:**
 1. No account deletion workflow (D2)

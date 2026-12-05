@@ -190,12 +190,17 @@ The PO approved the Stage A direction with refinements. These directives govern 
 ## 📋 Current Progress
 
 ### Stage A: Documentation and Audit
-- [x] Deliverable 1: Data Inventory ✅ Revised (PO review 2026-11-24)
-- [x] Deliverable 2: Authorization/Security Assessment ✅ `02-authorization-security-assessment.md`
-- [x] Deliverable 3: State Machine/Runbook ✅ `03-deletion-state-machine.md`
-- [ ] Deliverable 4: Retention and GDPR Analysis
-- [ ] Deliverable 5: Synthetic-Data Fixtures and QA Plan
-- [ ] Deliverable 6: Privacy Notice Readiness Assessment
+
+The parent issue was split into tracked sub-issues (#817–#822, November 2026). Status per sub-issue:
+
+- [x] **#817** — Audit Account Data Inventory and Existing Deletion Behavior ✅ **Closed as completed (2026-12-01, reviewer-accepted after the main-baseline revalidation)** — `01-data-inventory.md` (25 user-referencing models of 28; 20 runtime-active, 5 legacy; per-model owner/provenance/visibility/retention fields). Security/privacy findings from the audit are tracked by the owner under **#851–#855** (getRoster email, read receipts, presence/Invisible, log redaction — #854 already fixed via #858 — and bookmark visibility, founder-approved private in #855)
+- [ ] **#818** — Assess Account Deletion Authorization and Security → `02-authorization-security-assessment.md` (written against the pre-split baseline; needs the #817-style revalidation pass before submission)
+- [ ] **#819** — Document the Account Deletion Operator Runbook → `03-deletion-state-machine.md` (same revalidation need)
+- [ ] **#820** — Assess Data Retention and Privacy Compliance (partially blocked on founder O1/O2/O7; unblocked sections can be drafted)
+- [ ] **#821** — Develop Synthetic Account Deletion Verification and QA
+- [ ] **#822** — Assess Privacy Notice Readiness for Account Deletion
+
+**Process rule (added 2026-12-04, from the #817 review):** every deliverable branch merges current `main` **before** verification — findings must describe the tree the review will check against, not the tree the branch started from.
 
 ### Stage B: Implementation
 - [ ] Phase 1: Database Schema Changes
@@ -230,7 +235,7 @@ The PO approved the Stage A direction with refinements. These directives govern 
 | Document | Purpose | Status |
 |----------|---------|--------|
 | [00-executive-summary.md](00-executive-summary.md) | PO-facing summary | ✅ Revised (PO review applied) |
-| [01-data-inventory.md](01-data-inventory.md) | Technical deep-dive | ✅ Revised (PO review applied) |
+| [01-data-inventory.md](01-data-inventory.md) | Technical deep-dive | ✅ **Accepted — #817 closed as completed (2026-12-01)** after the main-baseline revalidation |
 | [02-authorization-security-assessment.md](02-authorization-security-assessment.md) | Deliverable 2 — D2 security assessment | ✅ Complete |
 | [03-deletion-state-machine.md](03-deletion-state-machine.md) | Deliverable 3 — deletion state machine/runbook | ✅ Complete |
 | [founder-decision-requests.md](founder-decision-requests.md) | Consolidated O1–O7 decision packet for founder/legal/infra | ⏳ Six asks awaiting answers; O6 answered by the essay (cross-checked 2026-11-25) |
