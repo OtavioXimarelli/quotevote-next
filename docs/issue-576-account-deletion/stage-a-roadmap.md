@@ -276,7 +276,7 @@
 
 **Current Progress (2026-11-24):**
 - Deliverable 1: ✅ Revised — PO review corrections applied (rework checklist complete)
-- Deliverable 2: ✅ Written — `02-authorization-security-assessment.md`
+- Deliverable 2: ✅ Written — `02-authorization-security-assessment.md`; ✅ **revalidated against current `main` (2026-12-04, branch `issue-818-authorization-security`)** — S1/S3/S4/S10 resolved by #835/#845, Solid surface removed by #834, StaffAction/roles/terms-gate documented, F1/F2/F4 struck, evidence index refreshed; submitted for review under **#818**
 - Deliverable 3: ✅ Written — `03-deletion-state-machine.md`
 - Founder decision packet: ✅ Issued (2026-11-24) — `founder-decision-requests.md` (O1–O7); ✅ cross-checked against the essay (2026-11-25) — O6 answered by the essay and withdrawn as an ask; **six open questions remain**
 - Deliverables 4–6: ⏳ Pending (Deliverable 4 next; blocked sections marked "pending founder/infra confirmation" until O1/O2/O7 answered)
