@@ -187,7 +187,8 @@ Filed separately after Stage A review (not part of #576). Status revalidated 202
 - **F4:** ~~Terminate WebSocket subscriptions on account disable/delete~~ **RESOLVED by #835/#793** (`wsSession` closes with 4403; renewed sign-ins reconnect)
 - **F5:** Deletion-link issuance with SendGrid (Stage B; mirrors the password-reset pattern, now including the #845 single-use race guard)
 - **F6:** ~~Solid Pod association disconnect step~~ **obsolete (#834)** — replaced by: remove the dead `app/solid/` library code, and check for legacy `SolidConnection` rows in the founder/infra data inventory
-- **F7 (new):** the contact-form/access-request per-IP rate-limit keys still lack the trust-proxy guard (`userInviteResolver.ts:527-534,568-575`) — general hardening, not deletion-specific (S11)
+
+*(Scope discipline: general hardening items with no deletion relevance — e.g., the trust-proxy guard on contact-form IP limits (S11) — are noted in the findings table as patterns to avoid in the deletion flow, but not filed from this issue.)*
 
 **Not re-filed (tracked by the owner under #851–#855):** getRoster email exposure, public read receipts, presence/Invisible last-seen, recipient emails in logs (fixed by #858), bookmark visibility (approved private, #855).
 
