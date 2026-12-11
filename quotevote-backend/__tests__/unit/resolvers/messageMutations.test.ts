@@ -6,6 +6,7 @@ jest.mock('~/data/resolvers/utils/notifications', () => ({
 import { chatResolver } from '~/data/resolvers/chatResolver';
 import { addNotification, hasUnreadNotification } from '~/data/resolvers/utils/notifications';
 import { MESSAGE_ROOM_SELECT } from '~/data/resolvers/utils/chatRooms';
+import { DELETED_MESSAGE_TEXT } from '~/data/resolvers/utils/messageWrites';
 import { MESSAGE_RECORD_SELECT, REACTION_SELECT } from '~/data/resolvers/utils/commentsQuotes';
 import { RATE_LIMIT_COLLECTION, resetExpiryIndexState } from '~/data/utils/rateLimiter';
 import { SUBSCRIPTION_EVENTS } from '~/types/graphql';
@@ -74,6 +75,7 @@ const createContext = (userId: string | null = me) => ({
     message: {
       findUnique: jest.fn(),
       findMany: jest.fn().mockResolvedValue([]),
+      findRaw: jest.fn().mockResolvedValue([]),
       create: jest.fn(),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
@@ -428,6 +430,40 @@ describe('deleteMessage', () => {
     });
   });
 
+  it('tells open chats in the room the message is now a deleted note (#794)', async () => {
+    const context = createContext();
+    context.prisma.message.findUnique.mockResolvedValue(
+      record({ messageRoomId: postRoomId, title: 'Hi' })
+    );
+    context.prisma.messageRoom.findUnique.mockResolvedValue(postRoom());
+
+    await remove(context);
+
+    expect(context.pubsub.publish).toHaveBeenCalledTimes(1);
+    expect(context.pubsub.publish).toHaveBeenCalledWith(SUBSCRIPTION_EVENTS.MESSAGE_DELETED, {
+      message: expect.objectContaining({
+        _id: messageId,
+        messageRoomId: postRoomId,
+        userId: me,
+        title: undefined,
+        text: DELETED_MESSAGE_TEXT,
+        deleted: true,
+        mutation_type: 'DELETED',
+      }),
+    });
+  });
+
+  it('sends no event when the delete is refused', async () => {
+    const context = createContext();
+    context.prisma.message.findUnique.mockResolvedValue(
+      record({ messageRoomId: postRoomId, userId: bobId })
+    );
+    context.prisma.messageRoom.findUnique.mockResolvedValue(postRoom());
+
+    await expect(remove(context)).rejects.toThrow();
+    expect(context.pubsub.publish).not.toHaveBeenCalled();
+  });
+
   it('never deletes a direct message', async () => {
     const context = createContext();
     context.prisma.message.findUnique.mockResolvedValue(record());
@@ -523,14 +559,37 @@ describe('updateMessageReadBy', () => {
       .map(([command]) => command)
       .find((command) => command.update === collection);
 
+  /** The unread messages the database returns: their ids, then the records. */
+  const withUnread = (context: ReturnType<typeof createContext>, records: unknown[]) => {
+    context.prisma.message.findRaw.mockResolvedValueOnce(
+      (records as { id: string }[]).map((m) => ({ _id: { $oid: m.id } }))
+    );
+    context.prisma.message.findMany.mockResolvedValueOnce(records);
+  };
+
+  it('asks the database only for unread messages, not the whole history (#796)', async () => {
+    const context = createContext();
+    context.prisma.messageRoom.findUnique.mockResolvedValue(room());
+
+    await read(context);
+
+    // `$ne` also matches legacy messages with no readBy or deleted field.
+    expect(context.prisma.message.findRaw.mock.calls[0][0]).toEqual({
+      filter: {
+        messageRoomId: { $oid: dmId },
+        userId: { $ne: { $oid: me } },
+        readBy: { $ne: { $oid: me } },
+        deleted: { $ne: true },
+      },
+      options: { projection: { _id: 1 } },
+    });
+  });
+
   it('marks messages from others as read, including legacy ones with no readBy', async () => {
     const context = createContext();
     context.prisma.messageRoom.findUnique.mockResolvedValue(room());
-    context.prisma.message.findMany.mockResolvedValue([
-      record({ id: 'mine', userId: me }),
-      record({ id: 'seen', userId: bobId, readBy: [me] }),
+    withUnread(context, [
       record({ id: 'legacy', userId: bobId, readBy: undefined }),
-      record({ id: 'gone', userId: bobId, deleted: true }),
       record({ id: 'new', userId: bobId }),
     ]);
 
@@ -565,7 +624,7 @@ describe('updateMessageReadBy', () => {
     const context = createContext();
     context.prisma.messageRoom.findUnique.mockResolvedValue(room());
     const earlier = { userId: bobId, readAt: new Date('2026-11-01T10:00:00Z') };
-    context.prisma.message.findMany.mockResolvedValue([
+    withUnread(context, [
       record({ id: 'new', userId: bobId, readByDetailed: [earlier] }),
       record({ id: 'legacy', userId: bobId, readBy: undefined, readByDetailed: undefined }),
     ]);
@@ -587,9 +646,16 @@ describe('updateMessageReadBy', () => {
   it('records the last message as seen when nothing is unread', async () => {
     const context = createContext();
     context.prisma.messageRoom.findUnique.mockResolvedValue(room());
-    context.prisma.message.findMany.mockResolvedValue([record({ id: 'mine', userId: me })]);
+    // Nothing unread, then the newest message the reader can see.
+    context.prisma.message.findRaw
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ _id: { $oid: 'mine' } }]);
 
     await expect(read(context)).resolves.toEqual([]);
+    expect(context.prisma.message.findRaw.mock.calls[1][0]).toEqual({
+      filter: { messageRoomId: { $oid: dmId }, deleted: { $ne: true } },
+      options: { sort: { created: -1, _id: -1 }, limit: 1, projection: { _id: 1 } },
+    });
     expect(context.prisma.message.updateMany).not.toHaveBeenCalled();
     expect(JSON.stringify(context.prisma.$runCommandRaw.mock.calls[0][0])).toContain(
       `{"${me}":{"$oid":"mine"}}`
@@ -602,6 +668,7 @@ describe('updateMessageReadBy', () => {
 
     await expect(read(context)).resolves.toEqual([]);
     expect(context.prisma.message.findMany).not.toHaveBeenCalled();
+    expect(context.prisma.message.findRaw).not.toHaveBeenCalled();
     expect(context.prisma.$runCommandRaw).not.toHaveBeenCalled();
   });
 });

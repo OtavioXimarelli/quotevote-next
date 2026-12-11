@@ -27,7 +27,10 @@
     "prisma:parity": "tsx scripts/check-replica-set.ts && tsx scripts/prisma-mongoose-parity.ts",
     "roster:audit": "tsx scripts/roster-audit.ts",
     "rooms:audit": "tsx scripts/broken-rooms-audit.ts",
+    "votes:recount": "tsx scripts/recount-vote-totals.ts",
     "db:model-indexes": "tsx scripts/model-indexes.ts",
+    "db:backup": "tsx scripts/db-backup.ts",
+    "db:restore": "tsx scripts/db-restore.ts",
     "roster:backfill": "tsx scripts/roster-backfill.ts",
     "roster:rollback": "tsx scripts/roster-rollback.ts",
     "roster:seed-fixtures": "tsx scripts/seed-roster-fixtures.ts",
@@ -37,6 +40,7 @@
     "data:check": "tsx scripts/data-check.ts",
     "db:unique-indexes": "tsx scripts/unique-indexes.ts",
     "setup:instance": "tsx app/setup.ts",
+    "db:upgrade": "tsx app/setup.ts upgrade",
     "sendgrid:mock": "tsx scripts/sendgrid-mock-server.ts",
     "postinstall": "prisma generate --schema=./prisma/schema"
   },

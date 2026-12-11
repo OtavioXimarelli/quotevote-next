@@ -61,7 +61,9 @@ type Query {
   getBotReportedUsers(sortBy: String, limit: Int): [User]
 
   " This will query the user messages by Message Room ID"
-  messages(messageRoomId: String!): [Message]
+  # A chat's messages, oldest first. Without limit: the whole history. With limit: at most that
+  # many of the newest (up to 100); before (a message id) pages back to older ones (#796).
+  messages(messageRoomId: String!, limit: Int, before: String): [Message]
 
   " This will query the list user message rooms"
   messageRooms: [MessageRoom]
@@ -105,9 +107,6 @@ type Query {
 
   " Block state between the current user and another user"
   userBlockStatus(userId: String!): UserBlockStatus!
-
-  " Get roster entries"
-  getRoster: [Roster]
 
   # ===== Typing Queries =====
   " Get typing users in a message room"

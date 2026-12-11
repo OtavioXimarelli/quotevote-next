@@ -5,7 +5,7 @@ Part of #175. This covers how the new backend (`quotevote-backend`) and the fron
 Three parts run together:
 
 - **MongoDB**, as a replica set. Prisma needs transactions, and MongoDB only allows them on a replica set. A single-node replica set works.
-- **The backend**, a container built from `quotevote-backend/Dockerfile`.
+- **The backend**, a container built from `quotevote-backend/Dockerfile`. Run **one copy** of it; see [One backend copy](#one-backend-copy).
 - **The frontend**, a Next.js build that talks to the backend over HTTP and WebSocket.
 
 ## Backend
@@ -49,6 +49,14 @@ The backend reads these settings. The first three are required.
 - **Shutdown:** the server stops cleanly on `SIGTERM`, so a redeploy doesn't cut requests off midway.
 - **GraphQL:** served at `/graphql`, with subscriptions over WebSocket on the same path.
 
+### One backend copy
+
+Run the backend as a single copy (one replica or instance). Don't scale it out or turn on autoscaling.
+
+Live updates (new and deleted chat messages, typing, presence and notifications) are passed between connections inside the backend process (`app/data/utils/pubsub.ts`). With two copies, a member connected to one copy never gets the updates caused by a request that went to the other: their chat stops updating until they reload, with no error anywhere. The rest of the backend keeps its shared state in the database, so live updates are what ties it to one copy.
+
+To run more than one copy, live updates first need a shared channel between the copies, such as Redis pub/sub. That's tracked in #798. A redeploy that starts the new copy before stopping the old one is fine: live updates can be split only for the few seconds both run, and open connections move to the new copy when the old one stops.
+
 ## Frontend
 
 ### Build
@@ -80,14 +88,15 @@ One of `NEXT_PUBLIC_SERVER_URL` or `NEXT_PUBLIC_GRAPHQL_ENDPOINT` is required, a
 A new deployment with its own empty database is set up once, inside the deployed backend, with `node dist/app/setup.js`:
 
 1. **Indexes:** `node dist/app/setup.js indexes --apply`
-2. **First administrator:** `node dist/app/setup.js admin`
-3. **Starting content, if any:** `node dist/app/setup.js demo <file.json>`
+2. **Database version:** `node dist/app/setup.js upgrade --apply`
+3. **First administrator:** `node dist/app/setup.js admin`
+4. **Starting content, if any:** `node dist/app/setup.js demo <file.json>`
 
 Each step is safe to run twice. See [instance-setup.md](backend/instance-setup.md).
 
 ## Switching from the current API
 
-The new backend runs against the database the current (legacy) API has been writing to, with no copy or conversion. The checks below run on a staging copy first, then on the live database at a quiet time. They're listed with more detail in [rollback.md](backend/rollback.md#before-the-switch):
+The new backend runs against the database the current (legacy) API has been writing to, with no copy or conversion. Take a backup first (see [Backups and restore](#backups-and-restore)). The checks below run on a staging copy first, then on the live database at a quiet time. They're listed with more detail in [rollback.md](backend/rollback.md#before-the-switch):
 
 1. **Data check:** `pnpm data:check`, kept as the baseline. See [data-checks.md](backend/data-checks.md).
 2. **Rooms with an empty member:** `pnpm rooms:audit`.
@@ -97,11 +106,60 @@ The new backend runs against the database the current (legacy) API has been writ
 Then:
 
 5. Deploy the backend with the live database settings, and wait for `/health`.
-6. Build the frontend against the new backend's address and deploy it.
-7. Run the smoke test steps on the live site: sign in, the home feed, a post with its discussion, voting, a profile, messages and notifications. The automated version is in `quotevote-frontend/e2e/SMOKE.md`.
-8. Watch error tracking and the backend logs.
+6. **Database version:** `node dist/app/setup.js upgrade`, then `--apply`. It records the 2.0 baseline and changes no data. See [database-upgrades.md](backend/database-upgrades.md).
+7. Build the frontend against the new backend's address and deploy it.
+8. Run the smoke test steps on the live site: sign in, the home feed, a post with its discussion, voting, a profile, messages and notifications. The automated version is in `quotevote-frontend/e2e/SMOKE.md`.
+9. Watch error tracking and the backend logs.
 
 Nothing in the switch runs `prisma db push`. It would change the indexes the current API relies on.
+
+## Upgrading to a new release
+
+1. Back up the database: `pnpm db:backup` (see [Backups and restore](#backups-and-restore)).
+2. Deploy the new backend and wait for `/health`.
+3. Run `node dist/app/setup.js upgrade` to see what the release changes, then `--apply`. If the release has no new steps, it says `Up to date. Nothing to run.`
+4. Deploy the frontend.
+
+See [database-upgrades.md](backend/database-upgrades.md).
+
+## Backups and restore
+
+`pnpm db:backup` and `pnpm db:restore` run from `quotevote-backend` on a machine with the [MongoDB Database Tools](https://www.mongodb.com/docs/database-tools/) (`mongodump` and `mongorestore`) installed. Neither prints the connection string or the passphrase.
+
+### Back up
+
+```bash
+DATABASE_URL=<database> BACKUP_PASSPHRASE=<passphrase> pnpm db:backup --out-dir <folder> --keep-days <n>
+```
+
+It writes three files named `quotevote-<database>-<UTC time>`:
+
+- `.archive.gz.enc`: the `mongodump` archive, encrypted with AES-256-GCM using `BACKUP_PASSPHRASE`. Without the passphrase it writes a plain `.archive.gz` instead. Keep the passphrase somewhere other than the backups.
+- `.check.json`: every collection's count and indexes after the dump, from `pnpm data:check`.
+- `.sha256`: the archive's checksum.
+
+`--keep-days` removes this database's backups older than that many days from the same folder, after the new one is written. The files are readable only by the user that wrote them.
+
+Run it at a quiet time. Writes made while it runs can leave a few documents' difference between the archive and its check report, which the restore check then lists.
+
+### Restore
+
+A restore only goes into a separate, empty database:
+
+```bash
+RESTORE_DATABASE_URL=<empty database> BACKUP_PASSPHRASE=<passphrase> pnpm db:restore --from <archive> [--drop-after]
+```
+
+- It refuses a target that is the live database (`DATABASE_URL`), has the same name as the backed-up database, or already has collections.
+- It checks the archive against its checksum, and an encrypted archive against its passphrase, before restoring anything.
+- After the restore it runs the data check on the copy and compares it with the backup's report. `Restore OK` means every collection, count and index matches; otherwise it lists the differences and exits with 1.
+- `--drop-after` removes the copy once the check is done.
+
+To recover data, restore into a separate database, check it, then copy back only the records that were lost. Never restore over the live database.
+
+### Restore test
+
+Run a restore with `--drop-after` into a temporary database after every change to how backups are taken, and on a regular schedule. A backup counts as good only once a restore of it has passed.
 
 ## Rolling back
 
