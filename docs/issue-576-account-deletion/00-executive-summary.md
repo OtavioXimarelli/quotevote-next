@@ -24,7 +24,7 @@ This audit documents Quote.Vote's current account-deletion capabilities against 
 
 PO review feedback has been incorporated; the #817 review then required a revalidation against current `main` (~260 commits had landed since this branch's baseline):
 
-1. **Count corrected:** **25 of 28** Prisma models reference users (StaffAction added by #835-era changes; previously 24 of 27). Of the 25, **20 are runtime-active** and **5 are legacy** — never written by the current backend (VoteLog, DirectMessage, Roster, UserReputation, Collection).
+1. **Count corrected:** **25 of 28** Prisma models reference users (StaffAction added by changes merged in #835; previously 24 of 27). Of the 25, **20 are runtime-active** and **5 are legacy** — never written by the current backend (VoteLog, DirectMessage, Roster, UserReputation, Collection).
 2. **Evidence labels added:** every inventory claim is now labeled ✅ verified runtime behavior (file:line), 📋 schema-based assumption, or ⚠️ legacy.
 3. **Out-of-policy items removed:** quotation-notification and a dedicated removal-request workflow were excluded from the approved policy by design — they are no longer listed as missing features.
 4. **Retention analyses added:** TermsAcceptance, VoteLog, and UserReputation/`conductScore` (see data inventory).

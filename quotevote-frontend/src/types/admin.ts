@@ -8,7 +8,7 @@ export interface BotReportedUser {
   username: string
   email: string
   botReports: number
-  accountStatus: 'active' | 'disabled'
+  accountStatus: 'active' | 'disabled' | 'deletion_in_progress'
   lastBotReportDate?: string | Date
   joined?: string | Date
   avatar?: string | Record<string, unknown>
@@ -27,7 +27,7 @@ export interface GetBotReportedUsersVariables {
 export interface DisableUserResponse {
   disableUser: {
     _id: string
-    accountStatus: 'active' | 'disabled'
+    accountStatus: 'active' | 'disabled' | 'deletion_in_progress'
   }
 }
 
@@ -38,7 +38,7 @@ export interface DisableUserVariables {
 export interface EnableUserResponse {
   enableUser: {
     _id: string
-    accountStatus: 'active' | 'disabled'
+    accountStatus: 'active' | 'disabled' | 'deletion_in_progress'
   }
 }
 

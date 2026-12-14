@@ -267,18 +267,18 @@
 - [Issue #566 / PR #569: Privacy Notice](https://github.com/QuoteVote/quotevote-next/issues/566)
 - [Issue #565 / #573: Terms of Service](https://github.com/QuoteVote/quotevote-next/issues/565)
 - [Issue #508 / #169: Social-model migration](https://github.com/QuoteVote/quotevote-next/issues/508)
-- Founder's essay: *What the Room Remembers* — [`What the Room Remembers Quote Vote Privacy Essay First Draft Otavio Review 110326.docx`](What%20the%20Room%20Remembers%20Quote%20Vote%20Privacy%20Essay%20First%20Draft%20Otavio%20Review%20110326.docx) (approved policy statement; Appendix A decisions, Appendix B implementation requirements, Appendix C open decisions)
+- Founder's essay: *What the Room Remembers* (policy context; the canonical technical policy and open decisions are maintained in #576, not in a versioned `.docx` draft)
 - [GDPR full text](https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng/)
 
 ---
 
 ## 📝 Notes
 
-**Current Progress (2026-11-24):**
+**Current Progress (2026-12-10):**
 - Deliverable 1: ✅ Revised — PO review corrections applied (rework checklist complete)
-- Deliverable 2: ✅ Written — `02-authorization-security-assessment.md`; ✅ **revalidated against current `main` (2026-12-04, branch `issue-818-authorization-security`)** — S1/S3/S4/S10 resolved by #835/#845, Solid surface removed by #834, StaffAction/roles/terms-gate documented, F1/F2/F4 struck, evidence index refreshed; submitted for review under **#818**
-- Deliverable 3: ✅ Written — `03-deletion-state-machine.md`
-- Founder decision packet: ✅ Issued (2026-11-24) — `founder-decision-requests.md` (O1–O7); ✅ cross-checked against the essay (2026-11-25) — O6 answered by the essay and withdrawn as an ask; **six open questions remain**
+- Deliverable 2: ✅ Revised — `02-authorization-security-assessment.md`; **#818 review comments reconciled against `upstream/main` `4eeaf06f`** — fresh credential presentation, atomic token/state design, qualified revocation, current-email lifecycle, reliable D8 ledger, D7 authorization, data access/portability, and #876/#877 baseline updates; ready for re-review
+- Deliverable 3: ✅ Preliminary design reconciled — `03-deletion-state-machine.md` now keeps D7 evidence screening parallel to ordinary deletion, makes receipt delivery independent of completion, and preserves the retention-clock boundary as an explicit approval item
+- Founder decision packet: ✅ Issued (2026-11-24) — `founder-decision-requests.md` (O1–O7); ✅ cross-checked against the essay (2026-11-25) — O6 remains unresolved (retention-clock boundary); **six open questions remain**
 - Deliverables 4–6: ⏳ Pending (Deliverable 4 next; blocked sections marked "pending founder/infra confirmation" until O1/O2/O7 answered)
 - Branch: `issue-576-account-deletion-audit`
 - Nothing committed (awaiting founder decisions + Deliverables 4–6)
@@ -300,7 +300,7 @@
 4. UserReputation/`conductScore` — delete stored rows with the account **and** retire the on-the-fly calculation path, or keep? (Founder policy decision, persistent-reputation concern)
 5. ~~D7 timing anchor — does the 2-business-day hold / 30-day retention window start at deletion **request** or at **verified completion**?~~ → **Answered by the essay (cross-checked 2026-11-25):** both windows anchor at **verified account deletion** — the hold expires 11:59 p.m. PT on the second business day following verified deletion (deletion date not counted), and the 30-day window runs from verified deletion inclusive of the preliminary period; unqualified holds expire. The remaining open piece is the **retention-clock boundary between authorization and verified completion** (essay Appendix B) — an engineering definition owned by `03-deletion-state-machine.md`, not a founder question.
 
-→ **Cross-checked against the founder's essay (2026-11-25).** The five (plus the user-record tombstone choice and Roster sequencing) are consolidated with options, evidence, and recommendations in [`founder-decision-requests.md`](founder-decision-requests.md) (O1–O7). **O6 (D7 anchors) is answered by the essay and is no longer asked** — see "Questions Answered by the Essay" below. Answers to the rest unblock Deliverable 4 and finalize the state machine.
+→ **Cross-checked against the founder's essay (2026-11-25).** The five (plus the user-record tombstone choice and Roster sequencing) are consolidated with options, evidence, and recommendations in [`founder-decision-requests.md`](founder-decision-requests.md) (O1–O7). **O6 remains unresolved (retention-clock boundary between authorization and verified completion)** — see "Questions Answered by the Essay" below and `founder-decision-requests.md` (O6). Answers to the rest unblock Deliverable 4 and finalize the state machine.
 
 **Questions Answered by the Essay (2026-11-25 cross-check):**
 1. ~~D7 timing anchors~~ → Windows A and B both anchor at **verified account deletion**; the preliminary days count inside the 30-day cap; **unqualified holds expire** (a report earns the preliminary look and nothing more). Our earlier A2/B1 + isolate-all recommendation is withdrawn as inconsistent with the approved policy.

@@ -2,7 +2,7 @@
 
 **Issue:** [#576 Document and Validate a Verified Account Deletion Runbook](https://github.com/QuoteVote/quotevote-next/issues/576)  
 **Branch:** `issue-576-account-deletion-audit`  
-**Last Updated:** 2026-11-24  
+**Last Updated:** 2026-12-10
 **Status:** In Progress — PO review received; Stage A revisions under way
 
 ---
@@ -14,7 +14,7 @@ This roadmap guides the complete implementation of a privacy-respecting account 
 - **Founder-approved policy** (D1–D9)
 - **GDPR requirements** (where applicable)
 - **Privacy Notice accuracy** (don't promise what the house cannot deliver)
-- **Essay principles** from *What the Room Remembers* — [`What the Room Remembers Quote Vote Privacy Essay First Draft Otavio Review 110326.docx`](What%20the%20Room%20Remembers%20Quote%20Vote%20Privacy%20Essay%20First%20Draft%20Otavio%20Review%20110326.docx)
+- **Essay principles** from *What the Room Remembers*; the canonical technical policy is maintained in #576 rather than a versioned `.docx` draft
 
 The roadmap is divided into **4 stages**, each with detailed checklists and exit gates.
 
@@ -194,7 +194,7 @@ The PO approved the Stage A direction with refinements. These directives govern 
 The parent issue was split into tracked sub-issues (#817–#822, November 2026). Status per sub-issue:
 
 - [x] **#817** — Audit Account Data Inventory and Existing Deletion Behavior ✅ **Closed as completed (2026-12-01, reviewer-accepted after the main-baseline revalidation)** — `01-data-inventory.md` (25 user-referencing models of 28; 20 runtime-active, 5 legacy; per-model owner/provenance/visibility/retention fields). Security/privacy findings from the audit are tracked by the owner under **#851–#855** (getRoster email, read receipts, presence/Invisible, log redaction — #854 already fixed via #858 — and bookmark visibility, founder-approved private in #855)
-- [ ] **#818** — Assess Account Deletion Authorization and Security → `02-authorization-security-assessment.md` ✅ **revalidated against current `main` (2026-12-04, branch `issue-818-authorization-security`)**; ready for review submission
+- [ ] **#818** — Assess Account Deletion Authorization and Security → `02-authorization-security-assessment.md` ✅ **review comments reconciled against `upstream/main` `4eeaf06f` (2026-12-10)**; ready for re-review
 - [ ] **#819** — Document the Account Deletion Operator Runbook → `03-deletion-state-machine.md` (same revalidation need)
 - [ ] **#820** — Assess Data Retention and Privacy Compliance (partially blocked on founder O1/O2/O7; unblocked sections can be drafted)
 - [ ] **#821** — Develop Synthetic Account Deletion Verification and QA
@@ -236,9 +236,9 @@ The parent issue was split into tracked sub-issues (#817–#822, November 2026).
 |----------|---------|--------|
 | [00-executive-summary.md](00-executive-summary.md) | PO-facing summary | ✅ Revised (PO review applied) |
 | [01-data-inventory.md](01-data-inventory.md) | Technical deep-dive | ✅ **Accepted — #817 closed as completed (2026-12-01)** after the main-baseline revalidation |
-| [02-authorization-security-assessment.md](02-authorization-security-assessment.md) | Deliverable 2 — D2 security assessment | ✅ Revalidated 2026-12-04 (submitted under #818) |
-| [03-deletion-state-machine.md](03-deletion-state-machine.md) | Deliverable 3 — deletion state machine/runbook | ✅ Complete |
-| [founder-decision-requests.md](founder-decision-requests.md) | Consolidated O1–O7 decision packet for founder/legal/infra | ⏳ Six asks awaiting answers; O6 answered by the essay (cross-checked 2026-11-25) |
+| [02-authorization-security-assessment.md](02-authorization-security-assessment.md) | Deliverable 2 — D2 security assessment | ✅ #818 review reconciled 2026-12-10; ready for re-review |
+| [03-deletion-state-machine.md](03-deletion-state-machine.md) | Deliverable 3 — deletion state machine/runbook | ✅ Preliminary design reconciled with D7/D8; #819 review pending |
+| [founder-decision-requests.md](founder-decision-requests.md) | Consolidated O1–O7 decision packet for founder/legal/infra | ⏳ Six asks awaiting answers; O6 remains unresolved (retention-clock boundary) |
 | [stage-a-roadmap.md](stage-a-roadmap.md) | Stage A checklist | ✅ Complete |
 | [stage-b-roadmap.md](stage-b-roadmap.md) | Stage B checklist | ✅ Complete |
 | [stage-c-roadmap.md](stage-c-roadmap.md) | Stage C checklist | ✅ Complete |

@@ -31,7 +31,7 @@
 **Database:** MongoDB via Prisma ORM
 **Schema Files:** `quotevote-backend/prisma/schema/*.prisma`
 
-**Counts (verified 2026-11-24; revalidated 2026-12-01):** **28 models total; 25 reference users** (StaffAction added by #835-era changes; previously 24 of 27). 3 models have no user references and are out of scope: `Content`, `Creator`, `Domain` (verified unused by executable paths — see the #500 data-access audit note at `quotevote-backend/app/data/resolvers/tagResolver.ts:3-9`).
+**Counts (verified 2026-11-24; revalidated 2026-12-01):** **28 models total; 25 reference users** (StaffAction added by changes merged in #835; previously 24 of 27). 3 models have no user references and are out of scope: `Content`, `Creator`, `Domain` (verified unused by executable paths — see the #500 data-access audit note at `quotevote-backend/app/data/resolvers/tagResolver.ts:3-9`).
 
 **Evidence labels used throughout this document:**
 - ✅ **Verified** — behavior confirmed in runtime code (file:line cited)
@@ -994,7 +994,7 @@ Revalidation history: the 2026-11-30 pass classified **Vote as legacy** ("no vot
 
 **Purpose:** User-curated post collections
 
-**Verified classification (2026-11-24):** ⚠️ **dead** — Mongoose and Prisma models exist but there are **no executable GraphQL query or mutation resolver paths** on current main; Solid Pods portable state uses its own embedded schema (`app/solid/`). See the #500 data-access audit note at `tagResolver.ts:5-9`. Any production rows are legacy.
+**Verified classification (2026-12-14):** ⚠️ **removed** — the Solid runtime and `SolidConnection` model were removed in #908; only legacy database rows (if any) may remain. Solid Pods portable state used its own embedded schema. See the #500 data-access audit note at `tagResolver.ts:5-9`. Any production rows are legacy.
 
 **Fields:**
 - `userId` (FK, required) — owner

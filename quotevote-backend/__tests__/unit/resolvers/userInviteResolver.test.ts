@@ -152,6 +152,31 @@ describe('userInviteResolver', () => {
       ).rejects.toThrow(/not approved/);
     });
 
+    it('rejects signup completion for a non-active account', async () => {
+      const ctx = mockContext();
+      const token = signupLink('a@b.com');
+      (ctx.prisma.user.findUnique as jest.Mock).mockResolvedValue({
+        id: userId,
+        password: null,
+        status: 4,
+        accountStatus: 'deletion_in_progress',
+        email: 'a@b.com',
+      });
+
+      await expect(
+        userInviteResolver.Mutation.completeSignup(
+          null,
+          {
+            token,
+            username: 'newuser',
+            password: 'Password1',
+            acceptedTermsVersion: CURRENT_TERMS_VERSION,
+          },
+          ctx
+        )
+      ).rejects.toThrow(/invalid or the account is unavailable/);
+    });
+
     it('creates user password and TermsAcceptance atomically', async () => {
       const ctx = mockContext();
       const token = signupLink();
@@ -188,6 +213,7 @@ describe('userInviteResolver', () => {
           data: expect.objectContaining({
             username: 'newuser',
             accountStatus: 'active',
+            emailVerified: true,
             termsAcceptances: {
               create: expect.objectContaining({
                 termsVersion: CURRENT_TERMS_VERSION,
