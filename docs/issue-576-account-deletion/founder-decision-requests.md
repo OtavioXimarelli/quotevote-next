@@ -11,7 +11,7 @@
 
 ## How to Answer
 
-Reply per decision ID (O1–O7), or tick the option inline — **six questions are open; O6 is already answered by the essay and recorded below for reference only.** If an answer needs more investigation, say so — the affected deliverable section will be marked "pending founder/infra confirmation" rather than guessed. Already-settled decisions are **not** re-asked.
+Reply per decision ID (O1–O7), or tick the option inline — **O1–O5 and O7 remain open. O6's D7 window anchors are settled, but its retention-clock boundary still requires an approved resolution.** If an answer needs more investigation, say so — the affected deliverable section will be marked "pending founder/infra confirmation" rather than guessed. Settled policy is not re-asked, and no new timing trigger is selected implicitly.
 
 | ID | Decision | Answer owner | Blocks |
 |----|----------|--------------|--------|
@@ -20,10 +20,10 @@ Reply per decision ID (O1–O7), or tick the option inline — **six questions a
 | O3 | User record: tombstone vs. hard delete | Founder + Stage B schema design | Ledger rows 2, 7–10, 24 |
 | O4 | Roster retirement sequencing | Founder | Ledger row 5 |
 | O5 | UserReputation / `conductScore` | Founder | Ledger row 17; D3 tombstone content; Stage B scope |
-| O6 | ~~D7 window anchors~~ **ANSWERED by the essay (2026-11-25 cross-check)** — recorded below; no founder input needed | — | Only the engineering retention-clock boundary remains, assigned to the state machine |
+| O6 | D7 window anchors **SETTLED**; treatment of evidence between authorization and verified completion **OPEN** | Founder/legal + engineering proposal | Evidence expiry design; no silent trigger selection or implicit hold extension |
 | O7 | Backup schedules and deletion-replay policy — **principle approved by the essay; only exact durations and infra facts remain** | Founder/infra | Receipt copy; Deliverable 4; restored-backup replay requirement |
 
-**Essay cross-check (2026-11-25):** this packet was validated paragraph-by-paragraph against the founder's approved essay (*What the Room Remembers*, first draft with Otavio review, 11/03/26). Anything the essay settles is recorded, not re-asked. O6 is the notable case: the previous draft of this packet asked the founder to choose D7 anchors and recommended options that **contradict the approved policy** — that ask is withdrawn.
+**Essay cross-check (2026-11-25):** this packet was validated paragraph-by-paragraph against the founder's approved essay (*What the Room Remembers*, first draft with Otavio review, 11/03/26). Anything the essay settles is recorded, not re-asked. O6 is the notable case: the previous draft asked the founder to choose D7 anchors and recommended options that **contradict the approved policy** — that anchor ask is withdrawn. The separate retention-clock boundary was not settled by that cross-check and remains open for founder/legal approval after an engineering proposal.
 
 ---
 
@@ -108,7 +108,7 @@ Reply per decision ID (O1–O7), or tick the option inline — **six questions a
 
 ---
 
-## O6 — D7 Window Anchors ✅ ANSWERED BY THE ESSAY (recorded, not re-asked)
+## O6 — D7 Window Anchors Settled; Retention-Clock Boundary Open
 
 The previous draft of this packet asked the founder to pick the D7 anchors and recommended **A2 (link redemption) + B1 (evidence isolation) with an isolate-all failsafe**. A paragraph-level cross-check against the approved essay (2026-11-25) shows the policy is already settled, and that recommendation is **withdrawn as inconsistent with the approved decisions**. For the record:
 
@@ -120,15 +120,15 @@ The previous draft of this packet asked the founder to pick the D7 anchors and r
 **Window B — investigative retention (max 30 calendar days):**
 - **Measured from the moment the account's deletion was verified, inclusive of the preliminary days already spent.** Earlier erasure when no legitimate purpose remains; automatic deletion of the default copy at expiration; extensions only as documented lawful exceptions.
 
-**What actually remains open** (essay Appendix B, "Retention-clock boundary" — an engineering requirement for the state machine, not a founder decision): define the treatment of qualifying evidence **between deletion authorization and verified completion** — retry/failure states, audit timestamps, and the approved expiry boundaries — without letting processing failures create an indefinite hold or defeat the investigation safeguards. This is assigned to `03-deletion-state-machine.md`.
+**What actually remains open** (essay Appendix B and the #818 review): the treatment of qualifying evidence **between deletion authorization and verified completion** — retry/failure states, audit timestamps, exact expiry boundaries, and processor copies. Processing failures must not create an indefinite hold, defeat investigation safeguards, silently extend a hold, or redefine the approved verified-deletion clock.
 
-**Action:** none required from the founder. The state-machine document is being corrected to match the essay's anchors; Deliverable 5 fixtures follow them.
+**Action:** engineering may document alternatives in `03-deletion-state-machine.md`, but the document must not silently select a new trigger. Founder/legal approval of the resolution is required before implementation; Deliverable 5 fixtures must preserve both the settled anchors and this open boundary until then.
 
 ---
 
 ## O7 — Backup Schedules and Deletion-Replay Policy (Founder/Infra)
 
-**Verified (2026-11-24):** **no backup mechanism exists in the repository** — no scripts, no cron, no `mongodump`, no CI workflow. The database is externally hosted (replica set required for Prisma transactions, `scripts/check-replica-set.ts`).
+**Verified (2026-12-14):** the original no-tooling finding is superseded by #870/#902/#919. The repository now has encrypted MongoDB backup/restore scripts, age-based pruning and a one-run scheduled-job image. The job defaults `BACKUP_KEEP_DAYS` to 14, but no deployed scheduler, effective production retention, operational restore result, or D8 deletion-replay implementation is verified by that code.
 
 **Already settled by the essay (Appendix A, "Backups") — not re-asked:** personal data leaves active systems per the deletion rules; backups stay protected and isolated from ordinary application use until documented expiration; completed deletions are reapplied before restored data enters normal use. The essay states the **principle** is approved and leaves only the **exact durations** to engineering investigation and legal review (Appendix C).
 
@@ -148,19 +148,19 @@ The previous draft of this packet asked the founder to pick the D7 anchors and r
 
 1. Answers are recorded in the Stage A decision record; affected sections of Deliverables 4–6 move from "pending" to final text.
 2. Deliverable 4 (Retention & GDPR Analysis) is completed using your retention ratifications; Deliverables 5 (Synthetic Fixtures/QA Plan) and 6 (Privacy Notice Readiness) follow.
-3. After full Stage A review, follow-up **implementation** issues are filed separately (per scope discipline) — candidates already include: `accountStatus` context enforcement, admin `accountStatus` write path, D8 audit/verification ledger, Roster/DirectMessage retirement, and the six critical gaps (D2 workflow, D3–D5 disassociation, D4–D5 read-only enforcement, D6 social-graph cleanup, D7 moderation hold, D9 username/email reservation).
-4. Nothing is implemented under #576 itself.
+3. After full Stage A review, follow-up **implementation** issues are filed separately (per scope discipline) — remaining candidates include deletion redemption and access fencing, D8 audit/verification ledger, restricted D7 evidence, data rights/portability, Roster/DirectMessage retirement, and the critical D2–D7/D9 workflow gaps. Basic disabled-account enforcement and staff writes already landed in #835 and are not re-filed.
+4. No account-deletion workflow or production mutation is authorized by this packet. Any isolated prerequisite code must receive separate engineering review and must not be presented as Stage B approval or completion.
 
 ---
 
 ## Paste-Ready Summary (for email / GitHub comment)
 
-> Stage A audit (Deliverables 1–3) is revised per your review, and the decision packet has been cross-checked paragraph-by-paragraph against your essay. Six items need input:
+> Stage A audit (Deliverables 1–3) is revised per your review, and the decision packet has been cross-checked paragraph-by-paragraph against your essay. O1–O5 and O7 need input, and the O6 retention-clock boundary needs an approved resolution:
 >
 > **Legal (retention):** (O1) TermsAcceptance — retain disassociated as an Art. 6(1)(c) contractual record, or delete? (O2) VoteLog — verified legacy-only, never written today; we recommend delete.
 > **Founder (policy):** (O3) "Deleted member" via minimal tombstone vs. hard delete + nullable relations — noting the essay's constraint that votes must leave no reconstructible per-member history; (O4) Roster retirement sequencing (fix #582 first?); (O5) UserReputation — recommend full retirement of `conductScore` (rows + on-the-fly calculation + profile exposure).
 > **Infra (facts only):** (O7) backup schedule/retention durations, restore testing, deletion-replay runbook, SendGrid/log retention — the essay approves the three-part backup principle and leaves only the exact durations to investigation.
 >
-> **No longer asked (answered in the essay):** the D7 timing anchors are settled — hold expires 11:59 p.m. Pacific on the second business day following verified deletion; the 30-day window runs from verified deletion inclusive of the preliminary period; unqualified holds expire. Our earlier recommendation (redemption/isolation anchors, isolate-all failsafe) is withdrawn. The one open remainder — handling evidence between authorization and verified completion — is an engineering requirement we are resolving in the state-machine document.
+> **D7 anchors settled; boundary still open:** the preliminary hold expires 11:59 p.m. Pacific on the second business day following verified deletion; the 30-day window runs from verified deletion inclusive of the preliminary period; unqualified holds expire. Our earlier recommendation (redemption/isolation anchors, isolate-all failsafe) is withdrawn. Handling evidence between authorization and verified completion remains unresolved: engineering may propose options in the state-machine document, but founder/legal approval is required before implementation and no new trigger may be selected implicitly.
 >
 > Full packet with evidence, options, and recommendations: `docs/issue-576-account-deletion/founder-decision-requests.md` on branch `issue-576-account-deletion-audit`.

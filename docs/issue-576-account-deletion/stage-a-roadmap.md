@@ -41,7 +41,7 @@
 - [x] Add UserReputation/`conductScore` analysis — verified: never written by the current backend (tests/scripts only); stored legacy rows read raw, or computed on the fly and **not saved**; `conductScore` (baseline 300/500, vote-ratio + content-count adjustments, 40% weight) exposed on profile queries; `getUserReputation` query declared with **no resolver**
 - [x] Reclassify Roster: ⚠️ read-only legacy — GraphQL-exposed (`getRoster`, `User.rosters`, `Tag.rosters`) and read by 4 frontend components; zero runtime writes; idempotent `roster:backfill` to BuddyRelationship/UserBlock exists and never mutates rosters
 - [x] Reclassify DirectMessage: ⚠️ dead model — schema + Prisma relation only; no Mongoose model, no GraphQL type, no resolver, no frontend usage (`ChatList.tsx`'s `isDirectMessage` is an unrelated local helper)
-- [x] Document backup situation: no in-repo backup mechanism exists (no scripts, cron, or mongodump); DB is externally hosted (replica set required) — frame as founder/infra questionnaire, not an answer
+- [x] Document backup situation: the original no-tooling finding was superseded by #870/#902/#919 (encrypted backup/restore scripts, pruning and a scheduled-job image); deployed schedule, effective retention, operational restore evidence and deletion replay remain founder/infra questions, not inferred answers
 
 ---
 
@@ -274,14 +274,13 @@
 
 ## 📝 Notes
 
-**Current Progress (2026-12-10):**
-- Deliverable 1: ✅ Revised — PO review corrections applied (rework checklist complete)
-- Deliverable 2: ✅ Revised — `02-authorization-security-assessment.md`; **#818 review comments reconciled against `upstream/main` `4eeaf06f`** — fresh credential presentation, atomic token/state design, qualified revocation, current-email lifecycle, reliable D8 ledger, D7 authorization, data access/portability, and #876/#877 baseline updates; ready for re-review
+**Current Progress (2026-12-14):**
+- Deliverable 1: ✅ Revised — PO review corrections applied (rework checklist complete); later baseline notes now distinguish Collection from removed Solid code and recognize the new backup tooling without claiming deployed behavior
+- Deliverable 2: ✅ Revised — `02-authorization-security-assessment.md`; **#818 review comments reconciled against `upstream/main` `0ae2d2df`** — fresh credential presentation, atomic token/state design, qualified revocation, current-email lifecycle, reliable D8 ledger, D7 authorization, data access/portability, and #876/#877 baseline updates; ready for re-review
 - Deliverable 3: ✅ Preliminary design reconciled — `03-deletion-state-machine.md` now keeps D7 evidence screening parallel to ordinary deletion, makes receipt delivery independent of completion, and preserves the retention-clock boundary as an explicit approval item
-- Founder decision packet: ✅ Issued (2026-11-24) — `founder-decision-requests.md` (O1–O7); ✅ cross-checked against the essay (2026-11-25) — O6 remains unresolved (retention-clock boundary); **six open questions remain**
+- Founder decision packet: ✅ Issued (2026-11-24) — `founder-decision-requests.md` (O1–O7); ✅ cross-checked against the essay (2026-11-25) — the D7 anchors are settled, but the O6 retention-clock boundary still requires an approved resolution; the other six decision/infra requests also remain open
 - Deliverables 4–6: ⏳ Pending (Deliverable 4 next; blocked sections marked "pending founder/infra confirmation" until O1/O2/O7 answered)
-- Branch: `issue-576-account-deletion-audit`
-- Nothing committed (awaiting founder decisions + Deliverables 4–6)
+- Working branch: `issue-818-authorization-security`; documentation and isolated prerequisite code are under review. No production mutation or self-service deployment has occurred
 
 **Questions Already Answered by Essay/Founder:**
 1. ~~"Deleted member" anonymization~~ → Disassociation, NOT anonymization (text remains identifying)
@@ -298,7 +297,7 @@
 2. VoteLog retention basis — verified legacy-only (never written by current backend); recommend treating as deletable personal data unless legal says otherwise
 3. Current backup schedules and retention periods — not answerable from the repo; infra confirmation required
 4. UserReputation/`conductScore` — delete stored rows with the account **and** retire the on-the-fly calculation path, or keep? (Founder policy decision, persistent-reputation concern)
-5. ~~D7 timing anchor — does the 2-business-day hold / 30-day retention window start at deletion **request** or at **verified completion**?~~ → **Answered by the essay (cross-checked 2026-11-25):** both windows anchor at **verified account deletion** — the hold expires 11:59 p.m. PT on the second business day following verified deletion (deletion date not counted), and the 30-day window runs from verified deletion inclusive of the preliminary period; unqualified holds expire. The remaining open piece is the **retention-clock boundary between authorization and verified completion** (essay Appendix B) — an engineering definition owned by `03-deletion-state-machine.md`, not a founder question.
+5. ~~D7 timing anchor — does the 2-business-day hold / 30-day retention window start at deletion **request** or at **verified completion**?~~ → **Answered by the essay (cross-checked 2026-11-25):** both windows anchor at **verified account deletion** — the hold expires 11:59 p.m. PT on the second business day following verified deletion (deletion date not counted), and the 30-day window runs from verified deletion inclusive of the preliminary period; unqualified holds expire. The remaining open piece is the **retention-clock boundary between authorization and verified completion** (essay Appendix B) — engineering may propose alternatives in `03-deletion-state-machine.md`, but the resolution requires founder/legal approval and must not be selected implicitly.
 
 → **Cross-checked against the founder's essay (2026-11-25).** The five (plus the user-record tombstone choice and Roster sequencing) are consolidated with options, evidence, and recommendations in [`founder-decision-requests.md`](founder-decision-requests.md) (O1–O7). **O6 remains unresolved (retention-clock boundary between authorization and verified completion)** — see "Questions Answered by the Essay" below and `founder-decision-requests.md` (O6). Answers to the rest unblock Deliverable 4 and finalize the state machine.
 

@@ -2,7 +2,7 @@
 
 **Issue:** [#576 Document and Validate a Verified Account Deletion Runbook](https://github.com/QuoteVote/quotevote-next/issues/576)  
 **Branch:** `issue-576-account-deletion-audit`  
-**Last Updated:** 2026-12-10
+**Last Updated:** 2026-12-14
 **Status:** In Progress — PO review received; Stage A revisions under way
 
 ---
@@ -194,8 +194,8 @@ The PO approved the Stage A direction with refinements. These directives govern 
 The parent issue was split into tracked sub-issues (#817–#822, November 2026). Status per sub-issue:
 
 - [x] **#817** — Audit Account Data Inventory and Existing Deletion Behavior ✅ **Closed as completed (2026-12-01, reviewer-accepted after the main-baseline revalidation)** — `01-data-inventory.md` (25 user-referencing models of 28; 20 runtime-active, 5 legacy; per-model owner/provenance/visibility/retention fields). Security/privacy findings from the audit are tracked by the owner under **#851–#855** (getRoster email, read receipts, presence/Invisible, log redaction — #854 already fixed via #858 — and bookmark visibility, founder-approved private in #855)
-- [ ] **#818** — Assess Account Deletion Authorization and Security → `02-authorization-security-assessment.md` ✅ **review comments reconciled against `upstream/main` `4eeaf06f` (2026-12-10)**; ready for re-review
-- [ ] **#819** — Document the Account Deletion Operator Runbook → `03-deletion-state-machine.md` (same revalidation need)
+- [ ] **#818** — Assess Account Deletion Authorization and Security → `02-authorization-security-assessment.md` ✅ **review comments reconciled against `upstream/main` `0ae2d2df` (2026-12-14)**; ready for re-review
+- [ ] **#819** — Document the Account Deletion Operator Runbook → `03-deletion-state-machine.md` (preliminary design reconciled against the same baseline; review pending)
 - [ ] **#820** — Assess Data Retention and Privacy Compliance (partially blocked on founder O1/O2/O7; unblocked sections can be drafted)
 - [ ] **#821** — Develop Synthetic Account Deletion Verification and QA
 - [ ] **#822** — Assess Privacy Notice Readiness for Account Deletion
@@ -236,9 +236,9 @@ The parent issue was split into tracked sub-issues (#817–#822, November 2026).
 |----------|---------|--------|
 | [00-executive-summary.md](00-executive-summary.md) | PO-facing summary | ✅ Revised (PO review applied) |
 | [01-data-inventory.md](01-data-inventory.md) | Technical deep-dive | ✅ **Accepted — #817 closed as completed (2026-12-01)** after the main-baseline revalidation |
-| [02-authorization-security-assessment.md](02-authorization-security-assessment.md) | Deliverable 2 — D2 security assessment | ✅ #818 review reconciled 2026-12-10; ready for re-review |
+| [02-authorization-security-assessment.md](02-authorization-security-assessment.md) | Deliverable 2 — D2 security assessment | ✅ #818 review reconciled 2026-12-14; ready for re-review |
 | [03-deletion-state-machine.md](03-deletion-state-machine.md) | Deliverable 3 — deletion state machine/runbook | ✅ Preliminary design reconciled with D7/D8; #819 review pending |
-| [founder-decision-requests.md](founder-decision-requests.md) | Consolidated O1–O7 decision packet for founder/legal/infra | ⏳ Six asks awaiting answers; O6 remains unresolved (retention-clock boundary) |
+| [founder-decision-requests.md](founder-decision-requests.md) | Consolidated O1–O7 decision packet for founder/legal/infra | ⏳ O1–O5/O7 await answers; O6 anchors settled, retention-clock boundary awaits approved resolution |
 | [stage-a-roadmap.md](stage-a-roadmap.md) | Stage A checklist | ✅ Complete |
 | [stage-b-roadmap.md](stage-b-roadmap.md) | Stage B checklist | ✅ Complete |
 | [stage-c-roadmap.md](stage-c-roadmap.md) | Stage C checklist | ✅ Complete |
@@ -272,7 +272,7 @@ The parent issue was split into tracked sub-issues (#817–#822, November 2026).
 1. ~~Apply PO-review corrections to Deliverable 1~~ **Complete (2026-11-24)**
 2. ~~Write Deliverable 2~~ **Complete (2026-11-24)** — `02-authorization-security-assessment.md`
 3. ~~Write Deliverable 3~~ **Complete (2026-11-24)** — `03-deletion-state-machine.md` (partial-failure and moderation-timing designs included)
-4. **Founder decisions** on refined open questions — consolidated in [founder-decision-requests.md](founder-decision-requests.md) (O1–O7, cross-checked against the essay 2026-11-25): TermsAcceptance/VoteLog retention (after analysis + legal review), backup durations (infra; principle already approved by the essay), UserReputation/`conductScore` decision, Roster prerequisite, user-record tombstone design. ~~D7 timing anchors~~ — answered by the essay; no longer asked
+4. **Founder decisions** on refined open questions — consolidated in [founder-decision-requests.md](founder-decision-requests.md) (O1–O7, cross-checked against the essay 2026-11-25): TermsAcceptance/VoteLog retention (after analysis + legal review), deployed backup durations/replay facts (infra; principle already approved by the essay), UserReputation/`conductScore` decision, Roster prerequisite, user-record tombstone design. D7 timing anchors are settled; the separate retention-clock boundary still requires an approved resolution and must not be chosen implicitly
 5. **Continue with Deliverables 4–6** (retention/GDPR, synthetic QA plan, privacy-notice readiness)
 6. **Compile follow-up implementation issues** for separate filing after Stage A review
 

@@ -2,8 +2,8 @@
 
 **Issue:** [#576 Document and Validate a Verified Account Deletion Runbook](https://github.com/QuoteVote/quotevote-next/issues/576)
 **Sub-issue:** [#819 Document the Account Deletion Operator Runbook](https://github.com/QuoteVote/quotevote-next/issues/819)
-**Date:** 2026-11-24 (revised 2026-12-10 during #818 review reconciliation)
-**Source baseline:** `upstream/main` 2026-12-10 at `4eeaf06f`
+**Date:** 2026-11-24 (revised 2026-12-14 during #818 review reconciliation)
+**Source baseline:** `upstream/main` 2026-12-14 at `0ae2d2df`, plus this branch's explicitly marked prerequisite hardening
 **Status:** Preliminary Stage A design; #819 review pending (no production mutation)
 
 **Constraints:**
@@ -105,8 +105,8 @@ Before any job is accepted (all 📐 except where noted):
 
 1. Session is authenticated; target account resolved **only** from `context.userId` (never client-supplied).
 2. Account is `active` and has no existing deletion job. Moderation `disabled` is not reused as a deletion marker.
-3. Current email ownership is verified. `emailVerified` alone is insufficient for legacy accounts and addresses changed before Step 3; those still need a verification challenge (Deliverable 2 §1.3; Step 3 sets it on invite completion and clears it on email change).
-4. Pending-report scan is available. `reportUser` now has a runtime write path (`userResolver.ts:1216-1304` ✅); the D7 isolation/screening/purge workflow is still 📐.
+3. Current email ownership is verified. This branch sets `emailVerified` after address-bound invite completion and clears it on email change, but the flag alone is insufficient for legacy/provenance-unknown accounts and addresses changed before that hardening; those still need a verification challenge (Deliverable 2 §1.3).
+4. Pending-report scan is available. `reportUser` now has a runtime write path (`userResolver.ts:1225-1313` ✅); the D7 isolation/screening/purge workflow is still 📐.
 5. Deletion issuance rate limits and fail-closed/degraded-mode policy are available.
 6. Legacy `SolidConnection` records (if any) remain a Deliverable 1 production-data question. The Solid runtime/model were removed in #908, so no live disconnect preflight exists; Solid is deferred to v2.1.
 
@@ -304,7 +304,7 @@ The treatment of qualifying evidence **between email authorization and verified 
 
 ## Cancellation Semantics
 
-- Allowed only in `requested` and `email_pending`.
+- Allowed only in `requested` and `email_pending`, and only for the authenticated job owner resolved from context/the server-side job — never a client-selected target ID.
 - Cancellation is a conditional state transition that invalidates the current token generation. Redemption and cancellation cannot both succeed.
 - Cancellation performs no data deletion and records an auditable event.
 - After redemption commits: no cancellation, recovery, `enableUser` reactivation, or staff overwrite (D1). This consequence is disclosed before issuance.
@@ -334,10 +334,10 @@ Before a job may be accepted: authenticated context identity; direct current-pas
 
 | Step | Status |
 |---|---|
-| 0 Preflight | 📐 partial: report creation ✅; current-email lifecycle ❌; job/token store ❌; D7 evidence workflow ❌ |
+| 0 Preflight | 📐 partial: report creation ✅; invite/email-change flag maintenance ✅; legacy/new-address challenge ❌; job/token store ❌; D7 evidence workflow ❌ |
 | 1 Fresh auth + disclosure | 📐 current-password primitive ✅; deletion request/disclosure ❌ |
 | 2 Email link | 📐 reset/invite precedents ✅; deletion generation/hash/scanner-safe flow ❌ |
-| 3 Access revocation | 📐 disabled precedent ✅; distinct deletion state ✅ (Step 1); active close ✅; fail-closed reconciliation ✅ (Step 1); in-flight fencing still Stage B |
+| 3 Access revocation | 📐 non-active request gates, distinct deletion enum, and conditional staff writes ✅; redemption into the state ❌; active socket close ❌; fail-closed/reconciled lookup behavior ❌; in-flight fencing/draining ❌ |
 | 4 Parallel evidence processing | 📐 report model/write path ✅; isolation, authorization, qualification, expiry, and audit ❌ |
 | 5 Per-domain operations | 📐 individual content operations exist; account-wide idempotent workflow ❌ |
 | 6 Verification sweep | 📐 reliable deletion ledger and final verification ❌ |

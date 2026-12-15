@@ -922,7 +922,9 @@ export const userInviteResolver = {
           data: {
             username,
             password: hashedPassword,
-            accountStatus: 'active',
+            // The pre-check admitted only an active or legacy/unset account. Do not
+            // write `active` here: deletion may start after that read, and completing
+            // an invite must never reactivate an account pending deletion (#818).
             // The invite is bound to this address and has been used, so the
             // current email is verified (#818).
             emailVerified: true,

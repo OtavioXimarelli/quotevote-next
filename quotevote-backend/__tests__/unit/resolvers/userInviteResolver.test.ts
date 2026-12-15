@@ -212,7 +212,6 @@ describe('userInviteResolver', () => {
           where: { id: userId },
           data: expect.objectContaining({
             username: 'newuser',
-            accountStatus: 'active',
             emailVerified: true,
             termsAcceptances: {
               create: expect.objectContaining({
@@ -222,6 +221,11 @@ describe('userInviteResolver', () => {
             },
           }),
         })
+      );
+      // Completing an already-active/legacy-unset invite must not race deletion by
+      // writing the account back to active.
+      expect((ctx.prisma.user.update as jest.Mock).mock.calls[0][0].data).not.toHaveProperty(
+        'accountStatus'
       );
       expect(result).toMatchObject({ _id: userId, username: 'newuser' });
       // Every link claims its invite once (#704).

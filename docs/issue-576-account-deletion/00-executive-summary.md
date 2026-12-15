@@ -51,7 +51,7 @@ PO review feedback has been incorporated; the #817 review then required a revali
 - ❌ **No moderation evidence workflow** — no 2-business-day hold or 30-day purge for reports
 - ❌ **No username/email reservation** — old usernames could be reused by new accounts
 
-**Data model:** 25 of 28 Prisma models reference users (revalidated 2026-12-01 against current `main`; Content, Creator, and Domain are out of scope; StaffAction added). Verified: **20 runtime-active, 5 legacy** — never written by the current backend.
+**Data model:** 25 of 28 Prisma models reference users (revalidated 2026-12-01 against current `main`; count rechecked against `0ae2d2df` on 2026-12-14; Content, Creator, and Domain are out of scope; StaffAction added). Verified: **20 runtime-active, 5 legacy** — never written by the current backend.
 
 ---
 
@@ -195,7 +195,7 @@ PO review feedback has been incorporated; the #817 review then required a revali
 
 2. **VoteLog retention** — analysis drafted (2026-11-24): never written by the current backend; legacy token-economy audit log with no active consumer; the "financial record" claim is weak. Recommendation: treat as deletable personal data unless legal says otherwise.
 
-3. **Backup retention** — verified (2026-11-24) that **no backup mechanism exists in the repository** (externally hosted DB; no scripts/cron/dumps). Schedule, retention, restore testing, and deletion-replay policy must be confirmed by the founder/infra operator (questionnaire in the data inventory).
+3. **Backup retention** — the original "no in-repo backup mechanism" finding is superseded by #870/#902/#919: encrypted backup/restore tooling, pruning support, and a scheduled-job container now exist. The code defaults to 14-day pruning for the job, but that is **not** evidence of production configuration or actual backup age. Deployed schedule, effective retention, operational restore evidence, and deletion replay before ordinary application access remain unverified and require founder/infra confirmation (questionnaire in the data inventory).
 
 4. **Legacy models** — **answered by verification (2026-11-24):** `DirectMessage` is dead (no Mongoose model, no GraphQL exposure, no frontend usage). `Roster` is read-only legacy: GraphQL-exposed, read by 4 frontend components, zero runtime writes, with an idempotent backfill to BuddyRelationship/UserBlock. Remaining founder decision: run backfill as a deletion-workflow prerequisite vs. retire after UI weaning; confirm whether legacy production rows exist.
 

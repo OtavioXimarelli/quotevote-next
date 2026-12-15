@@ -31,7 +31,7 @@
 **Database:** MongoDB via Prisma ORM
 **Schema Files:** `quotevote-backend/prisma/schema/*.prisma`
 
-**Counts (verified 2026-11-24; revalidated 2026-12-01):** **28 models total; 25 reference users** (StaffAction added by changes merged in #835; previously 24 of 27). 3 models have no user references and are out of scope: `Content`, `Creator`, `Domain` (verified unused by executable paths — see the #500 data-access audit note at `quotevote-backend/app/data/resolvers/tagResolver.ts:3-9`).
+**Counts (verified 2026-11-24; revalidated 2026-12-01; count rechecked against `0ae2d2df` on 2026-12-14):** **28 models total; 25 reference users** (StaffAction added by changes merged in #835; previously 24 of 27). 3 models have no user references and are out of scope: `Content`, `Creator`, `Domain` (verified unused by executable paths — see the #500 data-access audit note at `quotevote-backend/app/data/resolvers/tagResolver.ts:3-9`).
 
 **Evidence labels used throughout this document:**
 - ✅ **Verified** — behavior confirmed in runtime code (file:line cited)
@@ -441,13 +441,14 @@ Revalidation history: the 2026-11-30 pass classified **Vote as legacy** ("no vot
 - **Owner:** the author for post-chat messages; **both participants for DMs** (shared correspondence, D5)
 - **Identifier/reference:** `userId` FK + `readBy`/`readByDetailed`/`deliveredTo` arrays (other members' read state referencing themselves) + cached `userName`
 - **Provenance:** ✅ runtime — `createMessage` (authenticated + `assertCanWrite` room gating, `messageWrites.ts:53-133`; DM rooms auto-created with block check); read state via `updateMessageReadBy` (membership, `chatResolver.ts:342-404`)
-- **Visibility:** ✅ **post-chat history is publicly readable unauthenticated, including every member's read receipts** — `messages` is a PUBLIC query and post rooms are readable by anyone (`roomAccess.ts:8-11`); DM rooms membership-gated; deletes author-only, DMs excluded (`chatResolver.ts:321-322`)
+- **Visibility:** post-chat history remains publicly readable unauthenticated, but **#876 removed other members' `readBy`/`readByDetailed` from every post-chat response path**; read records are still stored for the reader's own unread state (`chatResolver.ts:130-143,234,479-568`). Direct-message receipts remain member-only. Deletes are author-only and exclude DMs (`chatResolver.ts:430-455`)
 - **Retention basis:** none defined; soft-delete tombstone for post-chat only. Required outcome: D4 tombstones / D5 read-only room with "Deleted member" attribution
 
 **Current deletion behavior:**
 - ✅ `deleteMessage` mutation exists (soft-delete via `deleted: true`)
 - ✅ Only post-chat messages can be deleted (USER messageType forbidden)
 - ✅ Deleted messages show tombstone: "Message deleted by its author"
+- ✅ **#877:** deletion publishes that tombstone with `mutation_type: 'DELETED'`, so open post chats update live (`chatResolver.ts:430-455`)
 - ✅ Author-only deletion (authorization check)
 
 **Policy requirement (D4, D5):**
@@ -994,7 +995,7 @@ Revalidation history: the 2026-11-30 pass classified **Vote as legacy** ("no vot
 
 **Purpose:** User-curated post collections
 
-**Verified classification (2026-12-14):** ⚠️ **removed** — the Solid runtime and `SolidConnection` model were removed in #908; only legacy database rows (if any) may remain. Solid Pods portable state used its own embedded schema. See the #500 data-access audit note at `tagResolver.ts:5-9`. Any production rows are legacy.
+**Verified classification (2026-12-14):** ⚠️ **legacy/dead** — Mongoose and Prisma models still exist, but there are **no executable GraphQL query or mutation resolver paths** on the current branch. See the #500 data-access audit note at `tagResolver.ts:3-13`. Any production rows are legacy; this is separate from the removed Solid runtime/model below.
 
 **Fields:**
 - `userId` (FK, required) — owner
@@ -1015,6 +1016,16 @@ Revalidation history: the 2026-11-30 pass classified **Vote as legacy** ("no vot
 **Unknowns:**
 - Whether Collections should be deleted or retained
 - How to handle `postIds` array after account deletion
+
+---
+
+### Legacy SolidConnection records — outside the current 28-model schema
+
+**Verified current code (2026-12-14):** #908 removed the Solid runtime and `SolidConnection` model; no live resolver, Mongoose model, or Prisma model remains. Solid integration is deferred to v2.1, so there is no v2.0 Pod-disconnect operation.
+
+**Deletion-inventory fields:** owner: the historical account holder if rows exist; identifier/reference: legacy record shape to be established from authorized read-only inventory, not assumed; provenance: possible pre-#908 production data; visibility: no current API path; retention basis and required outcome: unresolved pending founder/legal review.
+
+**Unknowns:** whether any legacy `solidconnections` records exist, their exact surviving shape/references, and their approved deletion/retention outcome. Presence or absence is **not** verified by source removal and remains an authorized production-data inventory task.
 
 ---
 
@@ -1296,7 +1307,7 @@ Added 2026-11-30 (issue #817 scope: "caches/indexes/logs/backups"). Method: repo
 
 ### Search indexes — ✅ verified absent
 
-No search-index infrastructure exists in the runtime: no Elasticsearch, Meilisearch, Solr, Algolia, or Mongo text-search integration is imported or configured anywhere in `quotevote-backend/app/`. The only matches for "Redis/search/cache" are an **env stub** (`app/types/environment.ts:39-41`, `REDIS_URL/HOST/PORT` — read by nothing) and a code comment in `app/data/resolvers/solidResolvers.ts:77` ("in production, use Redis or similar" — the Solid OIDC state store is in-memory). **Policy outcome:** there is no search index to purge or reindex after account deletion; D4's "notification previews, search/indexes" concern is **not applicable to the current stack** — re-verify before Stage B if a search feature lands.
+No search-index infrastructure exists in the runtime: no Elasticsearch, Meilisearch, Solr, Algolia, or Mongo text-search integration is imported or configured anywhere in `quotevote-backend/app/`. The remaining Redis match is an **env stub** (`app/types/environment.ts:39-41`, `REDIS_URL/HOST/PORT` — read by nothing); the historical Solid OIDC comment cited here was removed with the Solid runtime in #908. **Policy outcome:** there is no search index to purge or reindex after account deletion; D4's "notification previews, search/indexes" concern is **not applicable to the current stack** — re-verify before Stage B if a search feature lands.
 
 ### Cache stores — ✅ verified absent (server); in-memory only (client)
 
@@ -1304,22 +1315,24 @@ No search-index infrastructure exists in the runtime: no Elasticsearch, Meilisea
 - **Client:** Apollo Client uses an `InMemoryCache` only (`quotevote-frontend/src/lib/apollo/apollo-client.ts:354`); **no** `apollo3-cache-persist`, no service worker/workbox (repo-wide grep of `package.json` and `src/lib/apollo/`). Cached profile/DM names live only until page reload, then re-fetched from the server. Access/refresh tokens are held in `localStorage` (auth link, `apollo-client.ts:53-60`) — **credential remnants on the deleted member's own device**, covered by the D8 receipt wording rather than a server operation.
 - **Derived view-layer caches (`Message.userName`, `User` denormalized arrays):** these are *database* denormalizations, not cache stores — they persist until explicitly updated and are covered in their model sections.
 
-### Logs — ✅ verified winston-only; two concrete PII findings
+### Logs — ✅ Winston-only; recipient-address finding resolved in current code
 
 - **Morgan is NOT wired.** The umbrella docs (and this repo's CLAUDE.md) describe "Winston + Morgan", but `morgan` is **neither in `package.json` nor referenced anywhere in `app/`** — HTTP requests are not logged. The Morgan `stream` export (`app/data/utils/logger.ts:84-89`) is dead code.
 - **Winston writes two local files** — `error.log` and `combined.log` (`logger.ts:53-58`) — with **no rotation, retention, or shipper configured in-repo**. Log retention on the host is an ops unknown (see the infra questionnaire).
 - **No GraphQL operation logging in practice:** the structured helpers (`logGraphQLOperation`, `logGraphQLError`, `logGraphQLContext`, `logger.ts:112-178`) are **defined but never called** anywhere in `app/` — so user IDs, GraphQL variables, and IPs are not routinely written to logs.
-- ❗ **Verified PII-in-log finding:** `sendGridEmail` debug-logs the **recipient's email address** (`send-grid-mail.ts:170-175`, `to`/`from`/`subject` at debug level). Invite and password-reset flows therefore place member email addresses into `combined.log`.
-- Resolver-level `logger.warn/error` calls carry error metadata only (spot-checked `activityResolver.ts:28`, `commentResolver.ts:79`, `userInviteResolver.ts:87-89`); none were found to log message text or user IDs.
-- **Policy outcome:** deletion does not require a log-purge operation for attribution (no per-user operation logs exist), **but** local log files may contain member email addresses (finding above) — record in the D8 receipt/retention analysis; host log retention is an ops question.
+- ~~❗ `sendGridEmail` logs recipient addresses~~ **RESOLVED by #858/#854:** current logging redacts addresses and provider errors (`send-grid-mail.ts:95-125,225-267`). Historical local/provider log entries and their retention remain unverified; source redaction does not erase them.
+- Resolver-level warnings/errors must continue to avoid tokens, message text and unnecessary identifiers; targeted warning metadata is not a general per-user activity ledger.
+- **Policy outcome:** no general GraphQL operation log was found, but historical entries, targeted warnings/errors, host files and provider-side logs still require retention review. Do not claim that source redaction proves historical PII erasure.
 
 ### MongoDB indexes — ✅ verified derived-only (revalidated 2026-12-01)
 
 All user-referencing indexes are ordinary secondary indexes on the application collections (e.g. `@@index([userId])` on Activity, Message, MessageRoom participant/`lastActivity`, Notification `userId`/`userIdBy`, `@@index([userId, created])`; plus the new `terms_acceptances (userId)` and `staff_actions (createdAt)` from `prismaOnlyIndexes.ts:13-40`). New index-management utilities (`modelIndexes.ts`, `uniqueIndexes.ts`, `prismaOnlyIndexes.ts`, `dataCheck.ts`) create/verify **ordinary field indexes and schema-declared unique keys only** — no user-derived or content-derived structures. They are **derived structures that follow document updates automatically** — there is no separate index store to clean after account deletion. Denormalized-array index entries (`userIds`) update with the documents. Note for Stage B: unique keys like `terms_acceptances (userId, termsVersion)` can reject *re-created* records if old rows referencing a removed user id are left behind — the cleanup operation must delete, not orphan, such rows.
 
-### Backups — ✅ verified absent in-repo (questionnaire stands)
+### Backups — ✅ tooling present; deployed behavior unverified
 
-No backup mechanism exists in the repository (verified 2026-11-24; scripts/cron/`mongodump`/CI all absent). The externally hosted database is the backup surface — the founder/infra questionnaire at the end of this document remains the open item, now narrowed to: snapshot schedule/retention, restore testing, deletion-replay policy, **and SendGrid delivery-log retention** (processor section below).
+The original 2026-11-24 "no in-repo backup mechanism" finding is superseded by #870/#902/#919. `scripts/db-backup.ts` writes a MongoDB archive, data-check report and checksum, with optional encryption and age-based pruning; `scripts/db-restore.ts` restores only to a guarded separate/empty target and compares counts/indexes; `scripts/backup-job.sh` requires encryption for a scheduled-job run and defaults pruning to 14 days (`BACKUP_KEEP_DAYS`). `Dockerfile.backup` packages that one-run job.
+
+These are source/tooling facts, **not** proof that a production scheduler runs the image, that 14 days is the deployed retention, or that operational restores have passed. The restore tool's count/index comparison is not D8 deletion replay and does not make restored data safe for ordinary application use. The founder/infra questionnaire therefore remains open for deployed schedule/storage/retention, operational restore evidence, deletion replay before application access, **and SendGrid delivery-log retention** (processor section below).
 
 ---
 
@@ -1389,18 +1402,18 @@ Already filed and overlapping (not duplicated here): #837 (Tag privacy UI-only),
 
 1. **TermsAcceptance retention** — retention analysis added (see model section). Is Art. 6(1)(c) contractual retention confirmed, and if so, is a disassociated form acceptable?
 2. **VoteLog retention** — verified legacy-only with a weak financial claim (see model section). Delete with account, or retain disassociated?
-3. **Backup schedules and retention periods** — verified NOT in the repo; infra questionnaire below.
+3. **Backup schedules and retention periods** — backup/restore tooling and a scheduled-job image are now in the repo (#870/#919); deployed schedule, effective retention and deletion replay remain unverified; infra questionnaire below.
 4. ~~How should legacy models (DirectMessage, Roster) be handled?~~ **Answered by verification** — DirectMessage dead; Roster read-only legacy with UI reads. Remaining founder decision: run backfill as a deletion-workflow prerequisite vs. retire after UI weaning; confirm legacy production data.
 5. **UserReputation/`conductScore`** — delete stored rows and retire the on-the-fly calculation, or keep? (see model section)
 
 ### Backup questionnaire for founder/infra (added 2026-11-24)
 
-Verified: **no backup mechanism exists in the repository** — no scripts, no cron, no `mongodump`, no CI workflow; the database is externally hosted (replica set required for Prisma transactions, `scripts/check-replica-set.ts`). To complete Deliverable 4, the infra operator must confirm:
+Verified (2026-12-14): encrypted backup/restore scripts, age-based pruning and a one-run scheduled-job image exist (#870/#902/#919). Their presence does not establish a deployed scheduler, production retention, or D8-compliant deletion replay. To complete Deliverable 4, the infra operator must confirm:
 
-1. Provider and backup type (provider-automatic snapshots, PITR, external dumps?)
-2. Snapshot schedule and retention period
-3. Whether restores are tested, and where the restore runbook lives
-4. Policy for replaying a deletion against restored backups (the issue requires: "verify restored-backup deletion replay before restored data becomes available to ordinary application use")
+1. Deployed provider, backup type and storage (the in-repo `mongodump` job, provider-automatic snapshots, PITR, external dumps, or a combination)
+2. Actual snapshot/job schedule, storage location and effective retention (the job's 14-day default is only a code default)
+3. Operational restore-test evidence and the responsible runbook/owner (the in-repo restore command and unit tests alone are insufficient)
+4. Implemented policy/mechanism for replaying a deletion against restored backups **before restored data becomes available to ordinary application use**; the current count/index comparison does not do this
 5. Log/processor retention — SendGrid delivery/activity logs (verified sole processor; search/cache stores verified absent 2026-11-30, so no longer asked)
 
 ---
